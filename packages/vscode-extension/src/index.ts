@@ -8,16 +8,19 @@
  *
  * Licencia: Apache-2.0 (OSS).
  */
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import {
   defaultCliEntry,
+  runCliExportReport,
   runCliMarkFp,
   runCliCostHistory,
   runCliScan,
   runCliScannersInstall,
   runCliShow,
   runCliTriage,
+  type ReportFormat,
 } from './cli-runner.js';
 import {
   findingHoverMarkdown,
@@ -65,6 +68,8 @@ const COMMAND_RE_TRIAGE_ALL = 'synaptic-sentinel.reTriageAll';
 const COMMAND_SET_API_KEY = 'synaptic-sentinel.setAnthropicApiKey';
 /** Id del comando que instala los binarios de los scanners (FI-008, DG-059). */
 const COMMAND_INSTALL_SCANNERS = 'synaptic-sentinel.installScanners';
+/** Id del comando que exporta el reporte del ultimo scan (HTML / SARIF / JSON). */
+const COMMAND_EXPORT_REPORT = 'synaptic-sentinel.exportReport';
 /** Id del comando que abre el panel multi-provider (Phase 11 DG-074 B). */
 const COMMAND_CONFIGURE_PROVIDERS = SentinelSettingsViewProvider.commandId;
 /** `source` que aparece en cada diagnostico. */
@@ -152,6 +157,9 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand(COMMAND_INSTALL_SCANNERS, () => {
       void installScanners(extensionRoot, terminal);
+    }),
+    vscode.commands.registerCommand(COMMAND_EXPORT_REPORT, () => {
+      void exportReport(extensionRoot);
     }),
     vscode.commands.registerCommand(COMMAND_CONFIGURE_PROVIDERS, () => {
       void settingsView.open();
@@ -694,4 +702,116 @@ async function installScanners(extensionRoot: string, terminal: SentinelTerminal
       }
     },
   );
+}
+
+/** Opcion del QuickPick de "Export Report". */
+interface ReportFormatPick extends vscode.QuickPickItem {
+  readonly format: ReportFormat;
+  readonly extension: string;
+  readonly filterName: string;
+}
+
+/** Formatos que ofrece el comando "Export Report", en orden de preferencia. */
+const REPORT_FORMAT_PICKS: readonly ReportFormatPick[] = [
+  {
+    label: 'HTML',
+    description: 'Readable report to open in a browser or share',
+    format: 'html',
+    extension: 'html',
+    filterName: 'HTML',
+  },
+  {
+    label: 'SARIF 2.1.0',
+    description: 'GitHub Code Scanning / Azure DevOps',
+    format: 'sarif',
+    extension: 'sarif',
+    filterName: 'SARIF',
+  },
+  {
+    label: 'JSON',
+    description: 'Raw scan tome (findings + triage + context + remediation)',
+    format: 'json',
+    extension: 'json',
+    filterName: 'JSON',
+  },
+];
+
+/**
+ * Carpeta sugerida en el dialogo de guardado: `.sentinel/` si existe (o la
+ * legacy `.synaptic-sentinel/`), si no la raiz del workspace.
+ */
+function defaultReportFolder(workspacePath: string): string {
+  for (const dirname of ['.sentinel', '.synaptic-sentinel']) {
+    const candidate = join(workspacePath, dirname);
+    if (existsSync(candidate)) return candidate;
+  }
+  return workspacePath;
+}
+
+/**
+ * Maneja el comando `Export Report...`: el usuario elige formato (HTML /
+ * SARIF 2.1.0 / JSON) y destino, y la CLI escribe el reporte del ultimo
+ * scan guardado en colony.db (`show --export-*`). No re-corre scanners ni
+ * el Brain Layer (costo 0); el reporte incluye el triage ya persistido.
+ */
+async function exportReport(extensionRoot: string): Promise<void> {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (folder === undefined) {
+    void vscode.window.showWarningMessage('SYNAPTIC Sentinel: open a folder to export a report.');
+    return;
+  }
+  const workspacePath = folder.uri.fsPath;
+
+  const pick = await vscode.window.showQuickPick(REPORT_FORMAT_PICKS, {
+    title: 'SYNAPTIC Sentinel: Export Report',
+    placeHolder: 'Report format (uses the latest scan, no re-scan)',
+  });
+  if (pick === undefined) return;
+
+  const date = new Date().toISOString().slice(0, 10);
+  const target = await vscode.window.showSaveDialog({
+    title: `SYNAPTIC Sentinel: save ${pick.label} report`,
+    defaultUri: vscode.Uri.file(
+      join(defaultReportFolder(workspacePath), `sentinel-report-${date}.${pick.extension}`),
+    ),
+    filters: { [pick.filterName]: [pick.extension] },
+  });
+  if (target === undefined) return;
+
+  try {
+    await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: `SYNAPTIC Sentinel: exporting ${pick.label} report...`,
+      },
+      () =>
+        runCliExportReport({
+          cliEntry: resolveCliEntry(extensionRoot),
+          workspacePath,
+          format: pick.format,
+          outputPath: target.fsPath,
+        }),
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    void vscode.window.showErrorMessage(`SYNAPTIC Sentinel: the export failed. ${message}`);
+    return;
+  }
+
+  const openLabel = pick.format === 'html' ? 'Open in Browser' : 'Open';
+  const revealLabel = 'Reveal in File Explorer';
+  const choice = await vscode.window.showInformationMessage(
+    `SYNAPTIC Sentinel: ${pick.label} report saved to ${target.fsPath}`,
+    openLabel,
+    revealLabel,
+  );
+  if (choice === openLabel) {
+    if (pick.format === 'html') {
+      await vscode.env.openExternal(target);
+    } else {
+      await vscode.window.showTextDocument(target);
+    }
+  } else if (choice === revealLabel) {
+    await vscode.commands.executeCommand('revealFileInOS', target);
+  }
 }

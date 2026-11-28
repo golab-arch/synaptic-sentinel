@@ -150,6 +150,24 @@ describe('runShowCommand — DG-103 A', () => {
     expect(raw.findings[0].remediation.summary).toBe('fix Y');
   });
 
+  it('exporta HTML y SARIF 2.1.0 sin re-escanear (Export Report)', () => {
+    root = join(tmpdir(), `show-export-formats-${randomUUID()}`);
+    mkdirSync(root, { recursive: true });
+    seedDb(root, {
+      findings: [{ fingerprint: 'fp-1' }],
+      triage: [{ fingerprint: 'fp-1', classification: 'true_positive', confidence: 0.9 }],
+    });
+    const htmlTarget = join(root, 'report.html');
+    const sarifTarget = join(root, 'report.sarif');
+    expect(
+      runShowCommand({ path: root, exportHtmlPath: htmlTarget, exportSarifPath: sarifTarget }),
+    ).toBe(0);
+    expect(readFileSync(htmlTarget, 'utf8')).toMatch(/<html/i);
+    const sarif = JSON.parse(readFileSync(sarifTarget, 'utf8'));
+    expect(sarif.version).toBe('2.1.0');
+    expect(sarif.runs[0].results).toHaveLength(1);
+  });
+
   it('lee del legacy .synaptic-sentinel/colony.db si es el unico presente (DG-093 A)', () => {
     root = join(tmpdir(), `show-legacy-${randomUUID()}`);
     mkdirSync(root, { recursive: true });

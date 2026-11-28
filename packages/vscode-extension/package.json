@@ -66,6 +66,11 @@
         "category": "SYNAPTIC Sentinel"
       },
       {
+        "command": "synaptic-sentinel.exportReport",
+        "title": "Export Report...",
+        "category": "SYNAPTIC Sentinel"
+      },
+      {
         "command": "synaptic-sentinel.installScanners",
         "title": "Install Scanners",
         "category": "SYNAPTIC Sentinel"

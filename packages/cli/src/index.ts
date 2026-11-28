@@ -30,7 +30,8 @@ Usage:
                           [--fail-on-new-tp-medium <n>]
                           [--agent-provider <agent>=<provider>/<model>]...
   synaptic-sentinel cost-history [--path <dir>] [--limit <n>] [--json]
-  synaptic-sentinel show [--path <dir>] [--export <file>]
+  synaptic-sentinel show [--path <dir>] [--export <file>] [--export-html <file>]
+                         [--export-sarif <file>]
   synaptic-sentinel diff [--path <dir>] [--confidence-delta-threshold <n>]
   synaptic-sentinel scanners install [--global]
 
@@ -261,6 +262,8 @@ async function main(): Promise<void> {
     process.exitCode = runShowCommand({
       path: values.path ?? process.cwd(),
       ...(values.export !== undefined ? { exportPath: values.export } : {}),
+      ...(values['export-html'] !== undefined ? { exportHtmlPath: values['export-html'] } : {}),
+      ...(values['export-sarif'] !== undefined ? { exportSarifPath: values['export-sarif'] } : {}),
     });
     return;
   }

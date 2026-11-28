@@ -6,7 +6,12 @@ import {
   resolveColonyDbPath,
   type ScanOutcome,
 } from '@synaptic-sentinel/core';
-import { buildTomo, renderTomoJson } from '@synaptic-sentinel/reporters';
+import {
+  buildTomo,
+  renderTomoHtml,
+  renderTomoJson,
+  renderTomoSarif,
+} from '@synaptic-sentinel/reporters';
 
 /**
  * Sub-comando `show` (DG-103 A).
@@ -27,8 +32,12 @@ import { buildTomo, renderTomoJson } from '@synaptic-sentinel/reporters';
 export interface ShowCommandOptions {
   /** Directorio del proyecto cuyo `colony.db` se consulta. */
   readonly path: string;
-  /** Path donde exportar el tomo JSON. Si no se provee, va a stdout. */
+  /** Path donde exportar el tomo JSON. Si no se provee ningun export, va a stdout. */
   readonly exportPath?: string;
+  /** Path donde exportar el tomo en HTML (comando "Export Report" de la extension). */
+  readonly exportHtmlPath?: string;
+  /** Path donde exportar el tomo en SARIF 2.1.0 (comando "Export Report" de la extension). */
+  readonly exportSarifPath?: string;
 }
 
 /**
@@ -135,10 +144,26 @@ export function runShowCommand(options: ShowCommandOptions): number {
           : {}),
       },
     );
-    if (options.exportPath !== undefined) {
-      const target = resolve(options.exportPath);
-      writeFileSync(target, renderTomoJson(tomo));
-      console.log(`Tome exported (JSON): ${target}`);
+    const anyExport =
+      options.exportPath !== undefined ||
+      options.exportHtmlPath !== undefined ||
+      options.exportSarifPath !== undefined;
+    if (anyExport) {
+      if (options.exportPath !== undefined) {
+        const target = resolve(options.exportPath);
+        writeFileSync(target, renderTomoJson(tomo));
+        console.log(`Tome exported (JSON): ${target}`);
+      }
+      if (options.exportHtmlPath !== undefined) {
+        const target = resolve(options.exportHtmlPath);
+        writeFileSync(target, renderTomoHtml(tomo));
+        console.log(`Tome exported (HTML): ${target}`);
+      }
+      if (options.exportSarifPath !== undefined) {
+        const target = resolve(options.exportSarifPath);
+        writeFileSync(target, renderTomoSarif(tomo));
+        console.log(`Tome exported (SARIF): ${target}`);
+      }
     } else {
       // Sin --export: emite el JSON a stdout. Util para pipes en CLI;
       // la extension VSCode SIEMPRE usa --export con un temp file (la

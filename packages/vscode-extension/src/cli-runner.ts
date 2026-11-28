@@ -316,6 +316,59 @@ export async function runCliShow(options: RunCliShowOptions): Promise<ExtensionT
   }
 }
 
+/** Formatos que soporta el comando "Export Report". */
+export type ReportFormat = 'html' | 'sarif' | 'json';
+
+/** Flag de la CLI (`show`) que corresponde a cada formato de reporte. */
+const REPORT_FORMAT_FLAG: Readonly<Record<ReportFormat, string>> = {
+  html: '--export-html',
+  sarif: '--export-sarif',
+  json: '--export',
+};
+
+/** Opciones para exportar el reporte del ultimo scan a traves de la CLI. */
+export interface RunCliExportReportOptions {
+  /** Ruta al entry de la CLI (`dist/cli.mjs` de la extension bundleada). */
+  readonly cliEntry: string;
+  /** Carpeta del proyecto cuyo colony.db se lee. */
+  readonly workspacePath: string;
+  /** Formato del reporte. */
+  readonly format: ReportFormat;
+  /** Ruta absoluta del archivo de salida (elegida por el usuario). */
+  readonly outputPath: string;
+  /** Ejecutable de Node a usar. Por defecto el del extension host (`process.execPath`). */
+  readonly nodePath?: string;
+  /** Senal de cancelacion. */
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Exporta el reporte (HTML / SARIF 2.1.0 / JSON) del scan mas reciente
+ * persistido en colony.db llamando a `synaptic-sentinel show --export-*`.
+ *
+ * Igual que la hidratacion del sidebar, NO re-corre scanners ni el Brain
+ * Layer (costo 0): el reporte incluye los veredictos de triage, contexto y
+ * remediacion ya guardados. A diferencia de `runCliShow`, lanza si la CLI
+ * falla — el caller muestra el error al usuario (p.ej. "No colony.db ...
+ * Run scan first").
+ */
+export async function runCliExportReport(options: RunCliExportReportOptions): Promise<void> {
+  const result = await spawnCli({
+    cliEntry: options.cliEntry,
+    cwd: options.workspacePath,
+    args: [
+      'show',
+      '--path',
+      options.workspacePath,
+      REPORT_FORMAT_FLAG[options.format],
+      options.outputPath,
+    ],
+    ...(options.nodePath !== undefined ? { nodePath: options.nodePath } : {}),
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  });
+  assertCliOk(result, 'show');
+}
+
 /** Opciones para leer el cost summary de la CLI (DG-099 A). */
 export interface RunCliCostHistoryOptions {
   /** Ruta al entry de la CLI (`cli/dist/index.js`). */
