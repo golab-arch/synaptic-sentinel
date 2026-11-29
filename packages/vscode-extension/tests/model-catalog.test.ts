@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  credentialTestOutcome,
   extractChatModelIds,
   listProviderModels,
   supportsModelListing,
@@ -156,7 +157,11 @@ describe('listProviderModels', () => {
   it('respuesta sin modelos de chat → error', async () => {
     const { fetchImpl } = fakeFetch(200, { data: [{ id: 'text-embedding-3-small' }] });
     const result = await listProviderModels('openai', 'k', { fetchImpl });
-    expect(result).toEqual({ ok: false, error: 'the provider returned no chat models' });
+    expect(result).toEqual({
+      ok: false,
+      error: 'the provider returned no chat models',
+      keyAccepted: true,
+    });
   });
 
   it('bedrock → manual, sin request', async () => {
@@ -164,5 +169,39 @@ describe('listProviderModels', () => {
     const result = await listProviderModels('bedrock', 'k', { fetchImpl });
     expect(result.ok).toBe(false);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('credentialTestOutcome (boton Test)', () => {
+  it('listado OK → tested, con la cantidad de modelos', () => {
+    const outcome = credentialTestOutcome('deepseek', { ok: true, models: ['a', 'b'] });
+    expect(outcome.testStatus).toBe('ok');
+    expect(outcome.testMessage).toContain('2 chat models');
+  });
+
+  it('401 → error con el motivo', () => {
+    const outcome = credentialTestOutcome('openai', {
+      ok: false,
+      error: 'HTTP 401: the API key was rejected',
+    });
+    expect(outcome.testStatus).toBe('error');
+    expect(outcome.testMessage).toContain('401');
+  });
+
+  it('200 sin modelos de chat → la key es valida (ok)', () => {
+    const outcome = credentialTestOutcome('openai', {
+      ok: false,
+      error: 'the provider returned no chat models',
+      keyAccepted: true,
+    });
+    expect(outcome.testStatus).toBe('ok');
+  });
+
+  it('bedrock / azure → pending (no se marca "tested" sin validar)', () => {
+    for (const provider of ['bedrock', 'azure'] as const) {
+      const outcome = credentialTestOutcome(provider, { ok: false, error: 'n/a' });
+      expect(outcome.testStatus).toBe('pending');
+      expect(outcome.testMessage).toContain('not available');
+    }
   });
 });

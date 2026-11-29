@@ -18,7 +18,12 @@ import {
 } from '@synaptic-sentinel/agents';
 import { agentsYamlHasComments, renderAgentsYaml } from './agents-yaml-writer.js';
 import { mergeAgentConfig } from './agents-config-merge.js';
-import { listProviderModels, supportsModelListing, type ModelListResult } from './model-catalog.js';
+import {
+  credentialTestOutcome,
+  listProviderModels,
+  supportsModelListing,
+  type ModelListResult,
+} from './model-catalog.js';
 import {
   deleteProviderApiKey,
   getProviderApiKey,
@@ -51,11 +56,11 @@ export const SUPPRESS_HEAVY_MODEL_WARNING_KEY = 'synaptic-sentinel.suppressHeavy
  *   - `ready`           — el webview recien cargado; mandamos state inicial
  *   - `set-key`         — guardar apiKey de un provider en SecretStorage
  *   - `delete-key`      — borrar apiKey de un provider
- *   - `test-key`        — (placeholder UX) marca el provider como tested-ok
- *                          inmediatamente. La validacion real (un ping al
- *                          provider) queda para DG-076 que ya tiene el
- *                          benchmark; aqui solo registra que el usuario
- *                          intento testear y la apiKey esta presente.
+ *   - `test-key`        — valida la key de verdad listando los modelos del
+ *                          provider (request autenticado y gratuito):
+ *                          "tested" si responde, "error" con el motivo
+ *                          (401, red, timeout) si no. bedrock / azure
+ *                          quedan "configured" (sin listado posible).
  *   - `refresh-ollama`         — re-pingea localhost:11434 y re-lista modelos
  *   - `dismiss-heavy-warning`  — (DG-087 A) marca en globalState que el usuario
  *                                pidio NO ver mas el warning de modelos Ollama
@@ -325,20 +330,36 @@ export class SentinelSettingsViewProvider {
     }
 
     if (msg.type === 'test-key') {
-      // En este DG, "Test" es un placeholder de UX: marca la credencial como
-      // tested-ok si esta configurada. La validacion real (un ping al
-      // provider) requiere conocer el endpoint exacto y el modelo, y va a
-      // ser deferida al benchmark empirico DG-076 que ya ejercita la red
-      // real. La excepcion es Ollama que se valida via auto-discovery
-      // (boton "Refresh" del panel).
+      // Validacion real de la key: lista los modelos del provider (request
+      // autenticado y gratuito) — reemplaza el placeholder de DG-074 B que
+      // solo chequeaba presencia en SecretStorage. Ollama se valida aparte
+      // via auto-discovery (boton "Refresh").
       const key = await getProviderApiKey(this.secrets, provider);
+      if (key === undefined) {
+        this.#credentialStatus.set(provider, {
+          configured: false,
+          testStatus: 'error',
+          testMessage: 'No API key configured.',
+        });
+        await this.#render();
+        return;
+      }
       this.#credentialStatus.set(provider, {
-        configured: key !== undefined,
-        testStatus: key !== undefined ? 'ok' : 'error',
-        testMessage:
-          key !== undefined
-            ? 'Key is present in SecretStorage. Network validation deferred to DG-076 (empirical benchmark).'
-            : 'No API key configured.',
+        configured: true,
+        testStatus: 'pending',
+        testMessage: 'Testing the key against the provider…',
+      });
+      await this.#render();
+      // Request fresca (sin cache): el usuario pidio validar AHORA.
+      const result = await this.#fetchModels(provider);
+      if (result.ok) {
+        this.#modelCache.set(provider, Promise.resolve(result));
+      } else {
+        this.#modelCache.delete(provider);
+      }
+      this.#credentialStatus.set(provider, {
+        configured: true,
+        ...credentialTestOutcome(provider, result),
       });
       await this.#render();
       return;

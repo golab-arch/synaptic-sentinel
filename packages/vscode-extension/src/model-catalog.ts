@@ -29,7 +29,15 @@ import { OPENAI_COMPAT_DEFAULT_BASE_URLS } from '@synaptic-sentinel/agents';
 /** Resultado de listar los modelos de un provider. */
 export type ModelListResult =
   | { readonly ok: true; readonly models: readonly string[] }
-  | { readonly ok: false; readonly error: string };
+  | {
+      readonly ok: false;
+      readonly error: string;
+      /**
+       * `true` cuando el provider respondio 200 (la key es valida) pero no
+       * hubo modelos de chat utilizables. El boton Test lo reporta como OK.
+       */
+      readonly keyAccepted?: true;
+    };
 
 /** Opciones de {@link listProviderModels}. */
 export interface ListProviderModelsOptions {
@@ -140,6 +148,48 @@ export function extractChatModelIds(provider: ProviderName, body: unknown): stri
   return provider === 'anthropic' ? unique : unique.sort((a, b) => a.localeCompare(b));
 }
 
+/** Resultado del boton "Test" de una credencial (lo que pinta el panel). */
+export interface CredentialTestOutcome {
+  /** `pending` = no se pudo validar por red (la key sigue "configured"). */
+  readonly testStatus: 'ok' | 'error' | 'pending';
+  readonly testMessage: string;
+}
+
+/**
+ * Traduce el listado de modelos a un resultado de Test (paso 2 del model
+ * picker): listar modelos es un request autenticado y gratuito, asi que es
+ * una validacion real de la key. Pura, testeable sin red.
+ *
+ * Providers sin listado (bedrock / azure) quedan `pending` con un mensaje
+ * honesto — NO se marcan "tested" solo porque la key este guardada.
+ */
+export function credentialTestOutcome(
+  provider: ProviderName,
+  result: ModelListResult,
+): CredentialTestOutcome {
+  if (!supportsModelListing(provider)) {
+    return {
+      testStatus: 'pending',
+      testMessage:
+        `Key is saved. Network validation is not available for ${provider} ` +
+        `(it needs your region / deployment URL) — it is checked on the first triage run.`,
+    };
+  }
+  if (result.ok) {
+    return {
+      testStatus: 'ok',
+      testMessage: `Key accepted by ${provider} — ${result.models.length} chat models available.`,
+    };
+  }
+  if (result.keyAccepted === true) {
+    return {
+      testStatus: 'ok',
+      testMessage: `Key accepted by ${provider}, but it returned no chat models.`,
+    };
+  }
+  return { testStatus: 'error', testMessage: `Test failed: ${result.error}.` };
+}
+
 /** Mensaje corto y accionable para un status HTTP de error. */
 function describeHttpError(status: number): string {
   if (status === 401 || status === 403) return `HTTP ${status}: the API key was rejected`;
@@ -177,7 +227,9 @@ export async function listProviderModels(
     });
     if (!response.ok) return { ok: false, error: describeHttpError(response.status) };
     const models = extractChatModelIds(provider, (await response.json()) as unknown);
-    if (models.length === 0) return { ok: false, error: 'the provider returned no chat models' };
+    if (models.length === 0) {
+      return { ok: false, error: 'the provider returned no chat models', keyAccepted: true };
+    }
     return { ok: true, models };
   } catch (err) {
     if (controller.signal.aborted) return { ok: false, error: 'request timed out' };
