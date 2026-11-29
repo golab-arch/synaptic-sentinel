@@ -16,19 +16,24 @@ Install from VSIX: download `synaptic-sentinel-0.3.23.vsix` below and run `code 
 
 ## What's new
 
-### 📄 Export Report from the Command Palette
+### 📄 Export Report — one click from the sidebar
 
-**SYNAPTIC Sentinel: Export Report...** saves the latest scan as:
+The new **Export report** button in the sidebar summary (next to _Re-triage all_), or **SYNAPTIC Sentinel: Export Report...** in the Command Palette, saves the latest scan as:
 
-| Format          | Use it for                                                                  |
-| --------------- | --------------------------------------------------------------------------- |
-| **HTML**        | A readable audit report for a reviewer — opens in your browser.             |
-| **SARIF 2.1.0** | GitHub Code Scanning, Azure DevOps and any other SARIF consumer.            |
-| **JSON**        | The raw audit tome (findings + triage + context + remediation) for tooling. |
+| Format          | Use it for                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------------- |
+| **HTML**        | A readable audit report for a reviewer or an AI coding agent — opens in your browser.        |
+| **SARIF 2.1.0** | GitHub Code Scanning, Azure DevOps and any other SARIF consumer.                             |
+| **JSON**        | The raw audit tome (findings + triage + context + remediation + upgrade groups) for tooling. |
 
 Pick a format, choose where to save it (the default is `.sentinel/sentinel-report-<date>.<ext>`), then open it or reveal it in the file explorer.
 
 The report is rebuilt from the scan already stored in `.sentinel/colony.db`: **no scanners run and no LLM tokens are spent**. It includes every triage verdict, context explanation and remediation suggestion persisted for that scan.
+
+The HTML report is built to be acted on:
+
+- **Upgrade plan** — one row per vulnerable package: how many findings, which lockfiles, and the version that fixes **every** known CVE of that package (highest fix per major version). That can be higher than the minimum an individual remediation quotes for a single CVE. Rows note when fixes span several major versions, and include the ready-to-paste npm / yarn / pnpm override — naming the package that pins the vulnerable copy — for transitive dependencies. Inconclusive findings, which get no Brain Layer remediation, are covered too.
+- **Every true positive carries a remediation.** Group members (same CVE and version in another lockfile) show their group representative's remediation, marked as inherited, linked to the representative and with the location where it must also be applied.
 
 The same capability is available to scripts and CI:
 
@@ -154,7 +159,7 @@ The helpful "could not open colony.db" diagnostic also never showed up for locks
 - A model being listed does not guarantee it handles the Brain Layer's prompts and structured JSON output well.
 - A valid key with an exhausted quota can pass **Test** (listing models consumes no quota) and still fail during triage.
 - **Cost estimates for models missing from the built-in price table show `$0`** — that means _unknown_, not free. The table reflects public list prices as of 2026-05-23; token counts are unaffected. This is not new, but it is easier to hit now that the picker offers the newest models.
-- **Export Report** always exports the latest scan, and is available from the Command Palette only.
+- **Export Report** always exports the latest scan. In the JSON tome, group members reference their representative (`groupId`) instead of repeating its remediation; SARIF results are unchanged.
 - Group members never get their own context or remediation; the representative carries them.
 - The chip filter is not persisted across sessions.
 - Dependency (SCA) findings often come back _inconclusive_ even with a high confidence: the model sees the package version from the lockfile, not whether your code reaches the vulnerable function. The sidebar's SCA upgrade guidance does not depend on the verdict.
@@ -172,10 +177,10 @@ The helpful "could not open colony.db" diagnostic also never showed up for locks
 
 ## Verification
 
-- `pnpm verify`: format check, lint, build, **959 unit tests** (67 files), extension activation gate (10 commands, 16 subscriptions), manifest gate (18 checks).
+- `pnpm verify`: format check, lint, build, **965 unit tests** (67 files), extension activation gate (10 commands, 16 subscriptions), manifest gate (18 checks).
 - `pnpm test:integration` (real scanner binaries + built CLI): 11 passed, 3 skipped (they require real LLM provider keys).
-- New tests cover report export (HTML + SARIF 2.1.0), stale / recent / journal lock handling, per-provider model listing and filtering, error mapping (the API key never appears in error messages), the Test outcome, the Stage 4 backfill and its failure warning, reasoning-model parameters and their adaptive correction, non-destructive re-triage without colony memory, the per-agent stop, the "No LLM calls" line, the scan diff restricted to new verdicts, and a syntax check of the provider panel's inline script.
-- Validated by hand on a real-world workspace (96 findings), including a re-triage against a non-existent model: 1 call instead of 81, and every previous verdict kept.
+- New tests cover report export (HTML + SARIF 2.1.0), stale / recent / journal lock handling, per-provider model listing and filtering, error mapping (the API key never appears in error messages), the Test outcome, the Stage 4 backfill and its failure warning, reasoning-model parameters and their adaptive correction, non-destructive re-triage without colony memory, the per-agent stop, the "No LLM calls" line, the scan diff restricted to new verdicts, the HTML upgrade plan and inherited remediation, the sidebar's Export report button, and syntax checks of the provider panel's and the sidebar's inline scripts.
+- Validated by hand on a real-world workspace (96 findings), including a re-triage against a non-existent model (1 call instead of 81, every previous verdict kept) and an HTML report with a 15-package upgrade plan and a remediation for all 33 true positives.
 - The ten model-listing endpoints were probed without credentials: all answer with an authentication error (401, or 400 for xAI), none with 404.
 
 Full details: [CHANGELOG.md](https://github.com/golab-arch/synaptic-sentinel/blob/main/packages/vscode-extension/CHANGELOG.md).

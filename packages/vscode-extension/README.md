@@ -125,7 +125,7 @@ Cross-provider triage is inherently noisy: the same finding can come back TP one
 2. **Command Palette → "SYNAPTIC Sentinel: Install Scanners"** — downloads and verifies the five scout binaries to a per-user cache (`~/.synaptic-sentinel/scanners`). Once.
 3. **Command Palette → "SYNAPTIC Sentinel: Scan Workspace"** — findings appear as inline diagnostics, in the _Problems_ panel, and in the **living tome** side view.
 4. _(Optional, BYOK)_ **Configure Brain Layer Providers** → **Triage Findings (Brain Layer)** to enrich findings with classification + context + remediation.
-5. _(Optional)_ **Command Palette → "SYNAPTIC Sentinel: Export Report..."** — save the latest scan as an HTML report, SARIF 2.1.0 or JSON. No re-scan, no LLM tokens.
+5. _(Optional)_ **Export report** button in the sidebar (or **Command Palette → "SYNAPTIC Sentinel: Export Report..."**) — save the latest scan as an HTML report, SARIF 2.1.0 or JSON. No re-scan, no LLM tokens.
 
 ---
 
@@ -144,6 +144,7 @@ Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`):
 
 Sidebar buttons (shown when relevant):
 
+- **Export report** — same as the _Export Report..._ command: saves the latest scan as HTML, SARIF 2.1.0 or JSON. Shown whenever there are findings.
 - **Triage N untriaged** — triages the findings a previous capped run left untriaged.
 - **Re-triage all** — after a confirmation, sends every finding of the last scan back to the configured triage model, skipping the colony memory (useful after changing providers in `agents.yaml`). Each finding's verdict, context and remediation are replaced only when its new verdict arrives; a finding whose triage fails keeps what it had. Verdict history and known false positives are preserved.
 
@@ -153,11 +154,11 @@ Plus Code Actions on each finding: **mark as false positive** (suppressed in fut
 
 ## CI-native
 
-Sentinel's CLI bundle ships with the extension and is also runnable standalone. The audit tome can be exported to **JSON**, **HTML** (an audit report you can hand to a reviewer — it includes the triage verdict, context and remediation of each finding when the Brain Layer produced them), and **SARIF 2.1.0** (GitHub Code Scanning, Azure DevOps):
+Sentinel's CLI bundle ships with the extension and is also runnable standalone. The audit tome can be exported to **JSON**, **HTML** (an audit report you can hand to a reviewer or to an AI coding agent as a work list — it opens with an **upgrade plan**, one target version per vulnerable package that fixes all its known CVEs, with the override snippet for transitive dependencies; then each finding with its triage verdict, context and remediation when the Brain Layer produced them, group members showing their representative's remediation), and **SARIF 2.1.0** (GitHub Code Scanning, Azure DevOps):
 
 - `synaptic-sentinel scan --export <file> --export-html <file> --export-sarif <file>` — scan and export in one step.
 - `synaptic-sentinel show --export <file> --export-html <file> --export-sarif <file>` — export the **latest stored scan** without re-scanning (new in v0.3.23 for HTML/SARIF). Useful after `triage`, so the report includes the Brain Layer results. Zero cost: no scanners, no LLM.
-- In VS Code: **SYNAPTIC Sentinel: Export Report...** does the same as `show` from the Command Palette.
+- In VS Code: the sidebar's **Export report** button (or **SYNAPTIC Sentinel: Export Report...**) does the same as `show`.
 
 The `--fail-on <severity>` flag turns the scan into a CI gate (exit code 2 if there are findings at or above the threshold).
 

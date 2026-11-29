@@ -180,7 +180,8 @@ Paleta de comandos (`Ctrl+Shift+P`):
   (también desde el ítem de Sentinel en la barra de estado).
 - **SYNAPTIC Sentinel: Triage Findings (Brain Layer)** — corre el Brain Layer.
 - **SYNAPTIC Sentinel: Export Report...** — guarda el último escaneo como HTML,
-  SARIF 2.1.0 o JSON, sin volver a escanear.
+  SARIF 2.1.0 o JSON, sin volver a escanear (también con el botón **Export
+  report** del panel lateral).
 - **SYNAPTIC Sentinel: Configure Brain Layer Providers** — panel para elegir
   proveedor y modelo por agente (con una lista de los modelos que ofrece cada
   proveedor, consultada en vivo), y para guardar, borrar y **probar** las API
@@ -198,6 +199,8 @@ Sobre cada hallazgo:
 El panel lateral (_living tome_) muestra los hallazgos con sus veredictos, el
 historial de veredictos anteriores y, cuando hay actividad de diff o grupos, un
 filtro por chips (`new`, `reclassified`, `unchanged`, `grouped`, `untriaged`).
+En su resumen están los botones **Export report**, **Triage N untriaged** y
+**Re-triage all**.
 
 Las API keys se guardan cifradas en el almacén de secretos del sistema operativo
 (`vscode.SecretStorage`) — nunca en texto plano ni en la configuración — y nunca
@@ -208,8 +211,17 @@ llegan al webview.
 El **tomo** es el artefacto de auditoría: el resultado de un escaneo (más el
 enriquecimiento del Brain Layer si se corrió `triage`), exportable en JSON,
 HTML y SARIF 2.1.0 — desde la CLI (`scan` o `show`) o desde la extensión
-(**Export Report...**). Lleva una firma de integridad SHA-256 sobre su
-contenido canónico, como evidencia de no-manipulación.
+(botón **Export report** o comando **Export Report...**). Lleva una firma de
+integridad SHA-256 sobre su contenido canónico, como evidencia de
+no-manipulación.
+
+El informe HTML sirve como lista de trabajo para una persona o para un agente
+de desarrollo con IA: empieza con un **plan de actualización** (una versión
+objetivo por paquete vulnerable que corrige todos sus CVE conocidos, con el
+_override_ listo para copiar cuando es una dependencia transitiva) y luego
+detalla cada hallazgo con su veredicto, contexto y remediación. Los miembros
+de un grupo muestran la remediación de su representante, marcada como
+heredada.
 
 ## 7. Arquitectura en breve
 
