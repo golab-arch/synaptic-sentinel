@@ -111,7 +111,7 @@
   "scripts": {
     "bundle": "esbuild src/index.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --external:node-sqlite3-wasm --external:@anthropic-ai/sdk --external:openai --external:web-tree-sitter --outfile=dist/extension.cjs --sourcemap && esbuild ../cli/src/index.ts --bundle --platform=node --format=esm --target=node20 --external:node-sqlite3-wasm --external:@anthropic-ai/sdk --external:openai --external:web-tree-sitter --outfile=dist/cli.mjs --sourcemap && node scripts/copy-cli-assets.mjs",
     "vscode:prepublish": "pnpm -w run build",
-    "package": "vsce package --no-dependencies"
+    "package": "vsce package --no-dependencies --baseContentUrl https://github.com/golab-arch/synaptic-sentinel/blob/main/packages/vscode-extension --baseImagesUrl https://github.com/golab-arch/synaptic-sentinel/raw/main/packages/vscode-extension --no-gitHubIssueLinking"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.40.0",
