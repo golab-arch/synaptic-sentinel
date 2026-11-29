@@ -20,3 +20,6 @@ context/**
 # so those are not shipped (only the .cjs/.mjs bundles and the assets are).
 dist/*.js
 dist/*.d.ts
+
+# GitHub Release notes are published with the GitHub Release, not inside the .vsix.
+RELEASE_NOTES_*.md

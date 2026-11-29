@@ -1,6 +1,6 @@
 # Publishing to the VSCode Marketplace
 
-> **Phase 12 runbook — DG-080 B.** Step-by-step to publish `synaptic-sentinel-X.Y.Z.vsix` to [marketplace.visualstudio.com](https://marketplace.visualstudio.com/) under the `GoLab` publisher.
+> **Phase 12 runbook — DG-080 B.** Step-by-step to publish `synaptic-sentinel-X.Y.Z.vsix` to [marketplace.visualstudio.com](https://marketplace.visualstudio.com/) under the `RealGoLab` publisher.
 
 This runbook is **reproducible**: every step has an exact command, an expected output, and a verification step. The first time may take ~30 min because of the Azure DevOps PAT setup; subsequent releases (`v0.4.0`, `v0.5.0`, ...) take ~5 min.
 
@@ -12,7 +12,7 @@ The VSCode marketplace publishes via `vsce` (Visual Studio Code Extensions CLI),
 
 1. Sign in to [https://dev.azure.com](https://dev.azure.com) with a Microsoft account.
 2. Create (or reuse) an Azure DevOps organization. Any name; this is **not** the same as the marketplace publisher.
-3. Go to [https://marketplace.visualstudio.com/manage](https://marketplace.visualstudio.com/manage) and create the publisher `GoLab` (the publisher id in `packages/vscode-extension/package.json`). The display name can be anything; the id **must** be `GoLab` to match the `publisher` field.
+3. Go to [https://marketplace.visualstudio.com/manage](https://marketplace.visualstudio.com/manage) and create (or reuse) the publisher `RealGoLab` (the publisher id in `packages/vscode-extension/package.json`). The display name can be anything; the id **must** be `RealGoLab` to match the `publisher` field — a mismatch is rejected at upload time (that is what produced the v0.3.3 hotfix).
 
 ### 2. Personal Access Token (PAT) with Marketplace > Manage scope
 
@@ -63,14 +63,14 @@ The PAT lives in the env var only for this shell session — it is **not** persi
 From the repo root:
 
 ```sh
-pnpm -F synaptic-sentinel exec vsce publish --packagePath packages/vscode-extension/synaptic-sentinel-0.3.3.vsix
+pnpm -F synaptic-sentinel exec vsce publish --packagePath synaptic-sentinel-X.Y.Z.vsix
 ```
 
 Expected output:
 
 ```text
-INFO  Publishing 'RealGoLab.synaptic-sentinel v0.3.3' from package...
-INFO  Published RealGoLab.synaptic-sentinel v0.3.3.
+INFO  Publishing 'RealGoLab.synaptic-sentinel vX.Y.Z' from package...
+INFO  Published RealGoLab.synaptic-sentinel vX.Y.Z.
 ```
 
 The publish takes ~10-30 seconds. The listing becomes searchable on the marketplace within a few minutes (the marketplace runs an indexer pass).
@@ -86,10 +86,10 @@ https://marketplace.visualstudio.com/items?itemName=RealGoLab.synaptic-sentinel
 Verify:
 
 - ✅ The page loads (no 404).
-- ✅ The version is `0.3.3` (or later — do **not** publish `0.3.0`, `0.3.1`, or `0.3.2`; see `DG-079.1`, `DG-079.2` and `DG-082.1` for context).
+- ✅ The version is the one you just published (`X.Y.Z`). Never publish `0.3.0`, `0.3.1` or `0.3.2` — see `DG-079.1`, `DG-079.2` and `DG-082.1` for context.
 - ✅ The README rendered matches `packages/vscode-extension/README.md`.
 - ✅ The icon is the official GoLab logo (`media/icon.png`).
-- ✅ The CHANGELOG tab shows the `[0.3.3]` hotfix entry (and `[0.3.2]` + `[0.3.1]` + `[0.3.0]` as superseded GitHub-only artifacts) with the Multi-provider Brain Layer section + Known Issues.
+- ✅ The CHANGELOG tab shows the `[X.Y.Z]` entry at the top.
 - ✅ The categories and keywords match `package.json`.
 - ✅ The Apache-2.0 license badge is detected.
 
@@ -113,32 +113,43 @@ or by clicking **Install** in the marketplace page.
 
 Optionally announce via:
 
-- GitHub Release notes for `v0.3.0` were created by `DG-079 A`; v0.3.0, v0.3.1, and v0.3.2 are all superseded by `v0.3.3` — that's the first Marketplace-compatible Release, and the one users should download.
-- Show HN / X / LinkedIn (only after the Known Issues are resolved in future sub-DGs — see `CHANGELOG.md`).
+- A GitHub Release `vX.Y.Z` with the `.vsix` attached and `packages/vscode-extension/RELEASE_NOTES_vX.Y.Z.md` as the notes (see _Subsequent releases_ below).
+- Show HN / X / LinkedIn.
 - GitHub Discussions on `golab-arch/synaptic-sentinel` (categories `Announcements` / `Show & Tell`).
 
-## Subsequent releases (`v0.4.0+`)
+## Subsequent releases
 
 Once the publisher is set up and you have a valid PAT, the publish pipeline is:
 
-1. Bump `packages/vscode-extension/package.json` version.
-2. Cut a new CHANGELOG entry.
-3. `pnpm verify` — must be green.
-4. `pnpm -F synaptic-sentinel package` — produces the new `.vsix`.
-5. `pnpm -F synaptic-sentinel exec vsce publish --packagePath <new-vsix>`.
+1. Bump `packages/vscode-extension/package.json` version (Marketplace versions are immutable — a version that was ever published cannot be reused).
+2. Add the `[X.Y.Z]` entry at the top of `packages/vscode-extension/CHANGELOG.md` (it becomes the Marketplace _Changelog_ tab) and write `packages/vscode-extension/RELEASE_NOTES_vX.Y.Z.md` (GitHub Release notes). Update `packages/vscode-extension/README.md` (the Marketplace page) for any user-visible change.
+3. `pnpm verify` — must be green. Before a release also run `pnpm test:integration` (real scanner binaries; the first run downloads the Trivy vulnerability database and can be slow).
+4. Commit and push; the `.vsix` must be built from the committed tree.
+5. `pnpm -F synaptic-sentinel package` — runs the build (`vscode:prepublish`) and produces `packages/vscode-extension/synaptic-sentinel-X.Y.Z.vsix`.
+6. Smoke-test the `.vsix` locally: `code --install-extension packages/vscode-extension/synaptic-sentinel-X.Y.Z.vsix --force`, reload, run a scan.
+7. `pnpm -F synaptic-sentinel exec vsce publish --packagePath synaptic-sentinel-X.Y.Z.vsix`, then verify the listing (Step 3 above).
+8. Tag and publish the GitHub Release with the same `.vsix`:
 
-The runbook is the same; only the version number changes.
+   ```sh
+   git tag -a vX.Y.Z -m "SYNAPTIC Sentinel vX.Y.Z"
+   git push origin vX.Y.Z
+   gh release create vX.Y.Z packages/vscode-extension/synaptic-sentinel-X.Y.Z.vsix \
+     --title "SYNAPTIC Sentinel vX.Y.Z" \
+     --notes-file packages/vscode-extension/RELEASE_NOTES_vX.Y.Z.md
+   ```
+
+The runbook is the same for every release; only the version number changes.
 
 ## Failure modes and recovery
 
-| Symptom                                                                 | Likely cause                                                              | Fix                                                                                                                            |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `Personal Access Token verification has failed`                         | PAT expired, wrong scope, or env var not set.                             | Regenerate PAT with **Marketplace > Manage** scope on **All accessible organizations**. Re-`export VSCE_PAT=...`.              |
-| `Publisher 'GoLab' not found`                                           | Publisher entity not created in marketplace yet.                          | Go to [https://marketplace.visualstudio.com/manage](https://marketplace.visualstudio.com/manage) and create publisher `GoLab`. |
-| `Version 0.X.Y already exists`                                          | You're trying to publish a version that's already published.              | Bump the version in `package.json`, repackage, retry. Marketplace versions are immutable.                                      |
-| `ERR_PNPM_RECURSIVE_RUN_NO_SCRIPT`                                      | `vsce` not installed as devDependency.                                    | `cd packages/vscode-extension && pnpm install`.                                                                                |
-| `Manifest validation failed: ...`                                       | `package.json` shape issue (e.g. missing `categories`, malformed semver). | Read the error, fix `package.json`, retry. `vsce package` runs the same validation locally; you can validate before `publish`. |
-| Norton / antivirus blocks `vsce` network call (`UNABLE_TO_VERIFY_...`). | TLS interception by AV.                                                   | `$env:NODE_OPTIONS = "--use-system-ca"` before `vsce publish` (project-wide pattern L-001).                                    |
+| Symptom                                                                 | Likely cause                                                              | Fix                                                                                                                                |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `Personal Access Token verification has failed`                         | PAT expired, wrong scope, or env var not set.                             | Regenerate PAT with **Marketplace > Manage** scope on **All accessible organizations**. Re-`export VSCE_PAT=...`.                  |
+| `Publisher 'RealGoLab' not found`                                       | Publisher entity not created in marketplace yet.                          | Go to [https://marketplace.visualstudio.com/manage](https://marketplace.visualstudio.com/manage) and create publisher `RealGoLab`. |
+| `Version 0.X.Y already exists`                                          | You're trying to publish a version that's already published.              | Bump the version in `package.json`, repackage, retry. Marketplace versions are immutable.                                          |
+| `ERR_PNPM_RECURSIVE_RUN_NO_SCRIPT`                                      | `vsce` not installed as devDependency.                                    | `cd packages/vscode-extension && pnpm install`.                                                                                    |
+| `Manifest validation failed: ...`                                       | `package.json` shape issue (e.g. missing `categories`, malformed semver). | Read the error, fix `package.json`, retry. `vsce package` runs the same validation locally; you can validate before `publish`.     |
+| Norton / antivirus blocks `vsce` network call (`UNABLE_TO_VERIFY_...`). | TLS interception by AV.                                                   | `$env:NODE_OPTIONS = "--use-system-ca"` before `vsce publish` (project-wide pattern L-001).                                        |
 
 ## Unpublishing (emergency only)
 

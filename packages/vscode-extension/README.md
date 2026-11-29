@@ -2,7 +2,7 @@
 
 **The vibe-coding security sentinel. Apache-2.0. Five deterministic scouts scan your repo; a multi-provider Brain Layer decides what really matters and how to fix it — all in the IDE, with cost visibility per session.**
 
-SYNAPTIC Sentinel is the security companion of the SYNAPTIC family (sibling of [SYNAPTIC Expert](https://marketplace.visualstudio.com/items?itemName=GoLab.synaptic-expert)). Where Expert helps you _write_ AI-assisted code with traceability, Sentinel audits _what gets written_ — your own code, your AI's code, your dependencies, your config — and explains why it matters. **All capabilities are open under Apache-2.0; there is no premium tier, no proprietary gating, and the Brain Layer runs against any LLM provider you choose.**
+SYNAPTIC Sentinel is the security companion of the SYNAPTIC family (sibling of [SYNAPTIC Expert](https://marketplace.visualstudio.com/items?itemName=RealGoLab.synaptic-expert)). Where Expert helps you _write_ AI-assisted code with traceability, Sentinel audits _what gets written_ — your own code, your AI's code, your dependencies, your config — and explains why it matters. **All capabilities are open under Apache-2.0; there is no premium tier, no proprietary gating, and the Brain Layer runs against any LLM provider you choose.**
 
 Built for three kinds of users:
 
@@ -34,18 +34,22 @@ Three LLM agents wired into the scan flow:
 - **Context Agent** — for confirmed true positives, explains the exploitability chain: `entry point → propagation → sink → exposure`.
 - **Remediation Agent** — proposes a concrete fix, with a code snippet you can copy.
 
+If an agent cannot succeed — a rejected API key, an account without credit, a model that does not exist — triage stops calling it after the first failure (or after three identical failures in a row for other errors) instead of repeating the same error for every finding, and the summary quotes the provider's actual error. Nothing is deleted: the next **Triage Findings** run triages what was skipped and generates the missing context/remediation for earlier true positives without re-triaging them.
+
 **Pick a different provider per agent.** Run Triage on DeepSeek v4-flash (cheap), Context on Anthropic Haiku (quality), Remediation on Ollama locally (free / private). Or use one provider for everything. Mix-and-match by cost / quality / privacy.
 
-| Provider                                              | Models supported                             | Notes                                                                                        |
-| ----------------------------------------------------- | -------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| **Anthropic** (native adapter)                        | Claude Haiku 4.5 / Sonnet 4.6 / Opus 4.7     | Prompt caching + extended thinking preserved. Default if `ANTHROPIC_API_KEY` is set.         |
-| **OpenAI**                                            | gpt-5-nano / gpt-5-mini / gpt-5              | gpt-5\* has reasoning-token quirks — see Known Limitations.                                  |
-| **DeepSeek**                                          | v4-flash / v4-pro / R1                       | v4-flash is the empirical cost/performance winner of our cross-provider benchmark.           |
-| **Groq**                                              | Llama 3.3 70B / Llama 4 Scout 17B            | Speed king (sub-second latency typical). Free tier has a 100K-token/day cap.                 |
-| **Gemini**                                            | gemini-2.5-flash / gemini-2.5-pro            | Via Google's OpenAI-compat layer.                                                            |
-| **Mistral / Together / Fireworks / Perplexity / xAI** | All OpenAI-compatible chat-completion models | Just set the API key — the generic adapter handles the rest.                                 |
-| **AWS Bedrock / Azure OpenAI**                        | Any chat-completion model                    | Requires explicit `baseUrl` in `agents.yaml` (region/instance varies).                       |
-| **Ollama** (local) + **LM Studio** + **vLLM**         | Whatever you have pulled locally             | Ollama native API with XGrammar opt-in for ~99% JSON validity. Free. Private. Caveats below. |
+| Provider                                              | Models supported                             | Notes                                                                                                                 |
+| ----------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| **Anthropic** (native adapter)                        | Claude Haiku 4.5 / Sonnet 4.6 / Opus 4.7     | Prompt caching + extended thinking preserved. Default if `ANTHROPIC_API_KEY` is set.                                  |
+| **OpenAI**                                            | gpt-4.1 / gpt-5 family and later / o-series  | Reasoning models (gpt-5 and later, o-series) get `max_completion_tokens` and their default temperature automatically. |
+| **DeepSeek**                                          | v4-flash / v4-pro / R1                       | v4-flash is the empirical cost/performance winner of our cross-provider benchmark.                                    |
+| **Groq**                                              | Llama 3.3 70B / Llama 4 Scout 17B            | Speed king (sub-second latency typical). Free tier has a 100K-token/day cap.                                          |
+| **Gemini**                                            | gemini-2.5-flash / gemini-2.5-pro            | Via Google's OpenAI-compat layer.                                                                                     |
+| **Mistral / Together / Fireworks / Perplexity / xAI** | All OpenAI-compatible chat-completion models | Just set the API key — the generic adapter handles the rest.                                                          |
+| **AWS Bedrock / Azure OpenAI**                        | Any chat-completion model                    | Requires explicit `baseUrl` in `agents.yaml` (region/instance varies).                                                |
+| **Ollama** (local) + **LM Studio** + **vLLM**         | Whatever you have pulled locally             | Ollama native API with XGrammar opt-in for ~99% JSON validity. Free. Private. Caveats below.                          |
+
+The model names above are examples. The **Configure Brain Layer Providers** panel lists the models each provider offers _right now_, queried live with your key (see below).
 
 ### Cost visibility — see what each session actually costs you
 
@@ -62,14 +66,14 @@ Cost summary (~estimated — tokens are chars/4 proxy, ±15-20% vs provider usag
 
 The `synaptic-sentinel cost-history [--limit N]` sub-command shows a rollup across the last N sessions, grouped by provider+agent — useful to compare empirically (on _your_ findings, not synthetic benchmarks) which provider gives you the best cost/quality trade-off.
 
-Token counts are proxies (`Math.ceil(text.length / 4)`) — ±15-20% vs the provider's billed usage. Surfaced as `~estimated` everywhere.
+When the provider reports token usage in its response (Anthropic, OpenAI-compatible providers and Ollama do), the summary uses those counts and its header reads `Cost summary (tokens & cost from provider usage):`. When it does not, Sentinel falls back to a `chars / 4` proxy (±15-20% vs the billed usage) and labels the figures `~estimated`, as in the example above. Cost in USD is always an estimate from a built-in price table (public list prices as of 2026-05-23); models that are not in the table are shown as `$0` — that means _unknown_, not free.
 
 ### Configuring providers (three equivalent paths)
 
 **A. From the IDE** — Command Palette → **`SYNAPTIC Sentinel: Configure Brain Layer Providers`** opens a Settings panel:
 
-- **Active Configuration** — pick a provider + model for each agent (Triage / Context / Remediation) from a dropdown, then click **Apply**. The dropdown only lists providers whose API key is configured (plus Ollama if its daemon is reachable). Clicking Apply writes `.sentinel/agents.yaml` in your workspace — same file format the CLI reads (path B below).
-- **Managed Credentials** — Save / Delete / Test API keys for 12 providers. Keys never cross to the webview in plain text (state is `configured: boolean`, real value lives in `vscode.SecretStorage`).
+- **Active Configuration** — pick a provider + model for each agent (Triage / Context / Remediation), then click **Apply**. The provider drop-down only lists providers whose API key is configured (plus Ollama if its daemon is reachable). Next to the model field, a **model picker** lists the chat models that provider currently offers, fetched live with your key (new in v0.3.23); picking one fills the field, which stays editable for ids that are not listed. AWS Bedrock and Azure OpenAI have no listing — type the model or deployment name. Clicking Apply writes `.sentinel/agents.yaml` in your workspace — same file format the CLI reads (path B below).
+- **Managed Credentials** — Save / Delete / Test API keys for 12 providers. **Test** validates the key against the provider with an authenticated, free request and shows either `Key accepted by <provider> — N chat models available` or the actual error (e.g. `HTTP 401: the API key was rejected`). Bedrock and Azure cannot be validated this way and stay `configured`. Keys never cross to the webview in plain text (state is `configured: boolean`, real value lives in `vscode.SecretStorage`); model listing and key validation run in the extension host, and only model names reach the panel.
 - **Local Models** — auto-discovers your Ollama daemon at `localhost:11434` and lists models you've pulled. Models above 5 GB get a `⚠ heavy` badge and the panel shows a one-time warning about RAM saturation (with a "Don't remind me again" toggle that persists cross-workspace).
 
 **B. From `.sentinel/agents.yaml`** in your project root (versionable):
@@ -102,7 +106,7 @@ API keys come from `SENTINEL_<PROVIDER>_API_KEY` environment variables (`SENTINE
 
 ### Memory of the swarm
 
-The three agents share a learning store on disk in your repo (`.sentinel/colony.db` — same `.sentinel/` directory that holds `agents.yaml`): a triage pattern seen with strong evidence is pre-classified on the next scan **without spending an LLM token**. _Backward-compat:_ if your repo still has the legacy `.synaptic-sentinel/colony.db` from v0.3.5 or earlier, the CLI keeps reading it and emits a log suggesting you move it; no automatic migration to avoid data loss.
+The three agents share a learning store on disk in your repo (`.sentinel/colony.db` — same `.sentinel/` directory that holds `agents.yaml`): a triage pattern seen with strong evidence is pre-classified on the next scan **without spending an LLM token**. **Re-triage all** deliberately skips this memory, so every finding is re-evaluated by the model you configured. _Backward-compat:_ if your repo still has the legacy `.synaptic-sentinel/colony.db` from v0.3.5 or earlier, the CLI keeps reading it and emits a log suggesting you move it; no automatic migration to avoid data loss.
 
 ### Trust cross-session (new in v0.3.22 — FASE III)
 
@@ -111,8 +115,9 @@ Cross-provider triage is inherently noisy: the same finding can come back TP one
 - **Previously (N prior verdicts)** — a collapsible section under every finding card in the sidebar showing the full triage history for that fingerprint (timestamp + `providerLabel` + full rationale). The verdict trajectory across every scan you've ever run is one click away.
 - **⚠ Verdict changed since last scan** banner — when the current verdict differs from the previous, the sidebar shows a warning banner with a reason heuristic: `Different provider (X → Y) — cross-provider agreement is not guaranteed.` / `Verdict reclassified — likely new context signals available.` / `Confidence changed significantly (Δ 0.XX).`
 - **Scan diff line** — both the terminal and the sidebar summary card show `Scan diff vs previous triage: N new · M re-classified (X class, Y confidence, Z provider) · K unchanged` with reason breakdown. The empirical validation of FASE III collected a dramatic reproducibility case (`fast-xml-parser CVE-2026-41650` oscillated between 0.0 and 1.0 confidence across 5 scans with 2 providers) — now nothing about that shift is hidden from the user.
-- **Cross-finding correlation (grouping)** — when N ≥ 2 findings share the same rule + package + version, only the group representative pays the LLM token cost; members inherit the verdict with a 0.9× confidence downgrade (epistemic honesty: high confidence on the group, medium on each member individually). The sidebar shows `GROUPED REP` (purple) on the representative and `GROUPED` (lighter purple) on members, plus a `[group SCA:pkg@ver:CVE, member N of M]` rationale suffix. Empirically saved 12 LLM calls in a single re-triage of SYNAPTIC_SAAS (44 findings → 8 calls + 24 colony-memory + 12 propagated).
+- **Cross-finding correlation (grouping)** — when N ≥ 2 findings share the same rule + package + version, only the group representative pays the LLM token cost; members inherit the verdict with a 0.9× confidence downgrade (epistemic honesty: high confidence on the group, medium on each member individually). The sidebar shows `GROUPED REP` (purple) on the representative and `GROUPED` (lighter purple) on members, plus a `[group SCA:pkg@ver:CVE, member N of M]` rationale suffix. Empirically saved 12 LLM calls in a single re-triage of a real-world workspace (44 findings → 8 calls + 24 colony-memory + 12 propagated).
 - **`--no-group` CLI flag** — global escape hatch if you want per-finding autonomy over the cost savings.
+- **Chip filter (new in v0.3.23)** — when the latest triage has diff activity or grouped findings, the sidebar summary shows chips with live counts: `new`, `reclassified`, `unchanged`, `grouped`, `untriaged`. `reclassified` expands into `class` / `confidence` / `provider` sub-chips to isolate one reason. Diff-status chips combine with OR, `grouped` with AND; `×` clears the filter. The filter is per view and not persisted.
 
 ### Turnkey from install to first scan
 
@@ -120,18 +125,27 @@ Cross-provider triage is inherently noisy: the same finding can come back TP one
 2. **Command Palette → "SYNAPTIC Sentinel: Install Scanners"** — downloads and verifies the five scout binaries to a per-user cache (`~/.synaptic-sentinel/scanners`). Once.
 3. **Command Palette → "SYNAPTIC Sentinel: Scan Workspace"** — findings appear as inline diagnostics, in the _Problems_ panel, and in the **living tome** side view.
 4. _(Optional, BYOK)_ **Configure Brain Layer Providers** → **Triage Findings (Brain Layer)** to enrich findings with classification + context + remediation.
+5. _(Optional)_ **Command Palette → "SYNAPTIC Sentinel: Export Report..."** — save the latest scan as an HTML report, SARIF 2.1.0 or JSON. No re-scan, no LLM tokens.
 
 ---
 
 ## Commands
 
-| Command                                              | What                                                                                                                 |
-| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `SYNAPTIC Sentinel: Scan Workspace`                  | Runs the five scouts and paints findings as diagnostics.                                                             |
-| `SYNAPTIC Sentinel: Triage Findings (Brain Layer)`   | Runs the three Brain Layer agents over the last scan. Requires BYOK.                                                 |
-| `SYNAPTIC Sentinel: Configure Brain Layer Providers` | Opens the multi-provider Settings panel.                                                                             |
-| `SYNAPTIC Sentinel: Install Scanners`                | One-time download of the scout binaries to the per-user cache.                                                       |
-| `SYNAPTIC Sentinel: Re-triage all`                   | Clears existing verdicts + re-runs the Brain Layer on the last scan (useful after a provider swap in `agents.yaml`). |
+Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`):
+
+| Command                                              | What                                                                                                                                      |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `SYNAPTIC Sentinel: Scan Workspace`                  | Runs the five scouts and paints findings as diagnostics. Also bound to the Sentinel item in the status bar.                               |
+| `SYNAPTIC Sentinel: Triage Findings (Brain Layer)`   | Runs the three Brain Layer agents over the last scan, and backfills missing context/remediation of earlier true positives. Requires BYOK. |
+| `SYNAPTIC Sentinel: Export Report...`                | Saves the latest scan as HTML, SARIF 2.1.0 or JSON (new in v0.3.23). No re-scan, no LLM tokens.                                           |
+| `SYNAPTIC Sentinel: Configure Brain Layer Providers` | Opens the multi-provider Settings panel (provider + model per agent, API keys, Ollama discovery).                                         |
+| `SYNAPTIC Sentinel: Set Anthropic API Key (BYOK)`    | Stores (or clears) the Anthropic key in the OS secret store. Kept for backward compatibility; the Settings panel covers all providers.    |
+| `SYNAPTIC Sentinel: Install Scanners`                | One-time download of the scout binaries to the per-user cache.                                                                            |
+
+Sidebar buttons (shown when relevant):
+
+- **Triage N untriaged** — triages the findings a previous capped run left untriaged.
+- **Re-triage all** — after a confirmation, sends every finding of the last scan back to the configured triage model, skipping the colony memory (useful after changing providers in `agents.yaml`). Each finding's verdict, context and remediation are replaced only when its new verdict arrives; a finding whose triage fails keeps what it had. Verdict history and known false positives are preserved.
 
 Plus Code Actions on each finding: **mark as false positive** (suppressed in future scans), and **copy suggested remediation**.
 
@@ -139,7 +153,13 @@ Plus Code Actions on each finding: **mark as false positive** (suppressed in fut
 
 ## CI-native
 
-Sentinel's CLI bundle ships with the extension and is also runnable standalone. The CLI exports the audit tome to **JSON**, **HTML** (an audit report you can hand to a reviewer), and **SARIF 2.1.0** (GitHub Code Scanning, Azure DevOps). The `--fail-on <severity>` flag turns the scan into a CI gate (exit code 2 if there are findings at or above the threshold).
+Sentinel's CLI bundle ships with the extension and is also runnable standalone. The audit tome can be exported to **JSON**, **HTML** (an audit report you can hand to a reviewer — it includes the triage verdict, context and remediation of each finding when the Brain Layer produced them), and **SARIF 2.1.0** (GitHub Code Scanning, Azure DevOps):
+
+- `synaptic-sentinel scan --export <file> --export-html <file> --export-sarif <file>` — scan and export in one step.
+- `synaptic-sentinel show --export <file> --export-html <file> --export-sarif <file>` — export the **latest stored scan** without re-scanning (new in v0.3.23 for HTML/SARIF). Useful after `triage`, so the report includes the Brain Layer results. Zero cost: no scanners, no LLM.
+- In VS Code: **SYNAPTIC Sentinel: Export Report...** does the same as `show` from the Command Palette.
+
+The `--fail-on <severity>` flag turns the scan into a CI gate (exit code 2 if there are findings at or above the threshold).
 
 **Diff-aware CI (new in v0.3.22 — DG-132 A)**:
 
@@ -161,14 +181,16 @@ The `synaptic-sentinel cost-history` sub-command lets you wire cost reports into
 
 ## Known Limitations
 
-Honest caveats from the first real cross-provider benchmark — none affect your real source code, but you should know them:
+Honest caveats — none affect your real source code, but you should know them:
 
-1. **OpenAI `gpt-5*` models need a higher `max_completion_tokens`**. Out-of-the-box `gpt-5-nano` exhausts its reasoning-token budget at 1024 tokens and returns empty content. Either raise the cap manually or pick a different OpenAI model for now.
-2. **Local LLMs with >5 GB models can saturate RAM** on consumer hardware during long batch operations (`pnpm benchmark:run`). Normal `triage` on a handful of findings is fine. For benchmark batches, prefer the ≤3 GB tier — the **Configure Brain Layer Providers** panel now shows each Ollama model's size and a ⚠ badge for models above 5 GB (with a "Don't remind me again" option once you've made your peace with the trade-off). Recommended lightweight models: `gemma3:4b` (~3 GB), `qwen2.5-coder:7b` (~4.4 GB), `llama3.2:3b` (~2 GB).
+1. **Cost in USD is an estimate, and unknown models show `$0`.** Prices come from a built-in table (public list prices as of 2026-05-23). Models that are not in the table — including many recent ones the model picker may offer — are shown as `$0`, which means _unknown_, not free. Token counts are provider-reported when the provider returns them, otherwise a `chars / 4` proxy labelled `~estimated`.
+2. **Local LLMs with >5 GB models can saturate RAM** on consumer hardware during long batch operations (`pnpm benchmark:run`). Normal `triage` on a handful of findings is fine. For benchmark batches, prefer the ≤3 GB tier — the **Configure Brain Layer Providers** panel shows each Ollama model's size and a ⚠ badge for models above 5 GB (with a "Don't remind me again" option). Recommended lightweight models: `gemma3:4b` (~3 GB), `qwen2.5-coder:7b` (~4.4 GB), `llama3.2:3b` (~2 GB).
 3. **Free-tier quotas exhaust quickly** on Groq (100K tokens/day) and Gemini (RPM-limited). Fine for everyday triage on a few findings; use the paid tier for full benchmark runs.
-4. **Token counts are proxies** (`chars/4`, ±15-20% vs the provider's billed usage). Cost USD is `~estimated` everywhere it appears.
+4. **Model listing and key validation use each provider's default endpoint.** A custom `baseUrl` in `agents.yaml` is not used by the panel, and AWS Bedrock / Azure OpenAI can be neither listed nor validated from it. A model being listed does not guarantee it handles the Brain Layer's structured JSON output well.
+5. **Group members never get their own context or remediation** — the group representative carries them (see _Cross-finding correlation_ above).
+6. **Dependency (SCA) findings often come back _inconclusive_, even with a high confidence.** The Triage Agent sees the vulnerable package and version from the lockfile, but not whether your code reaches the vulnerable function, so many models decline to call them true or false positives. The SCA grouped remediation (upgrade target) in the sidebar does not depend on the verdict.
 
-See the [CHANGELOG](./CHANGELOG.md) `v0.3.0` Known Issues section for the full list with rationale.
+See the [CHANGELOG](./CHANGELOG.md) for the full, per-release list of known limitations and their rationale.
 
 ---
 
