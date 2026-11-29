@@ -85,18 +85,22 @@ const STYLE = `
   .summary .pill-untriaged { color: var(--vscode-foreground); font-weight: 600; }
   .summary .pill-fp { color: #6aa1d6; font-weight: 600; }
   .summary .triage-remaining-btn,
-  .summary .re-triage-btn {
+  .summary .re-triage-btn,
+  .summary .export-report-btn {
     display: inline-block; margin-left: 0.6rem;
     padding: 0.15rem 0.6rem; border-radius: 3px;
     background: var(--vscode-button-background); color: var(--vscode-button-foreground);
     border: 1px solid var(--vscode-button-border, transparent);
     font-size: 0.85em; font-weight: 600; cursor: pointer; }
   .summary .triage-remaining-btn:hover,
-  .summary .re-triage-btn:hover { background: var(--vscode-button-hoverBackground); }
-  .summary .re-triage-btn {
+  .summary .re-triage-btn:hover,
+  .summary .export-report-btn:hover { background: var(--vscode-button-hoverBackground); }
+  .summary .re-triage-btn,
+  .summary .export-report-btn {
     background: var(--vscode-button-secondaryBackground, var(--vscode-button-background));
     color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground)); }
-  .summary .re-triage-btn:hover {
+  .summary .re-triage-btn:hover,
+  .summary .export-report-btn:hover {
     background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-hoverBackground)); }
   h3.section { font-size: 0.75em; text-transform: uppercase; letter-spacing: 0.5px;
     margin: 1rem 0 0.4rem; padding: 0.25rem 0; font-weight: 700;
@@ -876,16 +880,26 @@ function renderSummary(
   // DG-107 A: boton Re-triage all aparece cuando hay findings ya triagados.
   // Sirve al caso de "cambie de provider en .sentinel/agents.yaml y quiero
   // re-evaluar las mismas findings con el nuevo provider". El comando
-  // interno reTriageAll muestra un confirm dialog destructivo antes de
-  // borrar los verdicts existentes.
+  // interno reTriageAll muestra un confirm dialog antes de correr; cada
+  // verdict se reemplaza solo cuando llega el nuevo.
   const reTriageBtn =
     triagedCount > 0
       ? `<button class="re-triage-btn" data-action="re-triage-all" ` +
-        `title="Clear ${String(triagedCount)} existing verdict(s) and re-evaluate with the ` +
-        `current Brain Layer provider (e.g. after changing .sentinel/agents.yaml)">` +
+        `title="Re-evaluate ${String(triagedCount)} existing verdict(s) with the current Brain ` +
+        `Layer provider, skipping the colony memory (e.g. after changing .sentinel/agents.yaml). ` +
+        `A verdict is replaced only when its new one arrives.">` +
         `Re-triage all` +
         `</button>`
       : '';
+  // Boton Export report: acceso directo al comando `exportReport` (HTML /
+  // SARIF 2.1.0 / JSON del ultimo scan). Siempre visible con findings —
+  // la paleta de comandos queda como via alternativa.
+  const exportReportBtn =
+    `<button class="export-report-btn" data-action="export-report" ` +
+    `title="Save the latest scan as an HTML report, SARIF 2.1.0 or JSON — no re-scan, ` +
+    `no LLM tokens">` +
+    `Export report` +
+    `</button>`;
   // DG-130 A Sub-A2 (Cycle 116 FASE III): diff-aware line en la summary
   // card. Solo se emite si el tomo trae scanDiff y hay AL MENOS un finding
   // en algún bucket del diff (evita ruido en el primer scan-ever).
@@ -901,6 +915,7 @@ function renderSummary(
       : '') +
     triageRemainingBtn +
     reTriageBtn +
+    exportReportBtn +
     scanDiffHtml +
     chipFilterHtml +
     `<div class="loc">click a card to open the file${chipFilterHtml !== '' ? ' · use chips to filter' : ''}</div>` +
@@ -1277,6 +1292,11 @@ export function renderTomoWebviewHtml(
     `if (rtBtn) { rtBtn.addEventListener('click', (e) => {` +
     `e.stopPropagation();` +
     `api.postMessage({ type: 're-triage-all' });` +
+    `});}` +
+    `const exBtn = document.querySelector('[data-action="export-report"]');` +
+    `if (exBtn) { exBtn.addEventListener('click', (e) => {` +
+    `e.stopPropagation();` +
+    `api.postMessage({ type: 'export-report' });` +
     `});}` +
     // DG-115 A Step 5: Copy override snippet. Try Clipboard API; fallback
     // a getSelection().selectAllChildren del <pre> sibling. Eat click para

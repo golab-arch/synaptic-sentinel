@@ -448,6 +448,23 @@ describe('renderTomoWebviewHtml', () => {
     expect(html).toContain("type: 're-triage-all'");
   });
 
+  it('summary header muestra el boton "Export report" con findings, triados o no', () => {
+    // Untriaged solamente: el reporte igual se puede exportar (sin Brain Layer).
+    const html = renderTomoWebviewHtml([makeFinding()], opts);
+    expect(html).toContain('<button class="export-report-btn" data-action="export-report"');
+    expect(html).toContain('>Export report<');
+    // El script envia el mensaje que tomo-view traduce al comando exportReport.
+    expect(html).toContain('[data-action="export-report"]');
+    expect(html).toContain("type: 'export-report'");
+  });
+
+  it('el script del sidebar sigue siendo JavaScript valido con el boton nuevo', () => {
+    const html = renderTomoWebviewHtml([makeFinding()], opts);
+    const match = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html);
+    expect(match).not.toBeNull();
+    expect(() => new Function(match?.[1] ?? '')).not.toThrow();
+  });
+
   it('renderiza la cost card cuando se pasa un CostSummary con rows (DG-099 A)', () => {
     const summary: CostSummary = {
       limit: 1,

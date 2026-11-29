@@ -98,6 +98,11 @@ export class SentinelTomoViewProvider implements vscode.WebviewViewProvider {
       await vscode.commands.executeCommand('synaptic-sentinel.reTriageAll');
       return;
     }
+    if (msg.type === 'export-report') {
+      // Mismo flujo que "SYNAPTIC Sentinel: Export Report..." de la paleta.
+      await vscode.commands.executeCommand('synaptic-sentinel.exportReport');
+      return;
+    }
     if (msg.type !== 'reveal' || typeof msg.path !== 'string') return;
     const base = this.#workspacePath;
     if (base === undefined) return;

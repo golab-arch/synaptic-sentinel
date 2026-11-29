@@ -59,9 +59,14 @@ const STYLE = `
   .remediation { margin: 0.45rem 0 0; font-size: 0.82rem; color: #3a3f4a;
     background: #eaf3ec; border-radius: 4px; padding: 0.5rem 0.7rem; }
   .remediation p { margin: 0.3rem 0 0; }
-  .remediation pre { margin: 0.4rem 0 0; padding: 0.55rem 0.7rem; background: #1a1a2e;
+  .remediation pre, .plan pre { margin: 0.4rem 0 0; padding: 0.55rem 0.7rem; background: #1a1a2e;
     color: #e8eaed; border-radius: 4px; overflow-x: auto; font-size: 0.78rem;
     font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  .remediation.inherited { border: 1px dashed #9cc4a6; }
+  .inherited-note { font-size: 0.78rem; color: #5a5f6a; }
+  .plan td { vertical-align: top; }
+  .plan code, .remediation code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  .plan-note { margin: 0.3rem 0 0; font-size: 0.8rem; color: #5a5f6a; }
   table { border-collapse: collapse; width: 100%; font-size: 0.88rem; }
   th, td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid #e0e2e6; }
   th { color: #5a5f6a; font-weight: 600; }
@@ -122,23 +127,125 @@ function renderContext(finding: TomoFinding): string {
     </div>`;
 }
 
-/** Renderiza la sugerencia de remediacion de un hallazgo, si fue remediado. */
-function renderRemediation(finding: TomoFinding): string {
-  const remediation = finding.remediation;
+/** `path:line` de un hallazgo. */
+function locationOf(finding: TomoFinding): string {
+  return `${finding.location.path}:${String(finding.location.startLine)}`;
+}
+
+/** Id de ancla HTML de la tarjeta de un hallazgo (el `id` del Finding es un UUID). */
+function anchorOf(finding: TomoFinding): string {
+  return `finding-${finding.id}`;
+}
+
+/**
+ * Renderiza la sugerencia de remediacion de un hallazgo. Si no tiene propia
+ * pero es miembro de un grupo de triage, renderiza la del representante del
+ * grupo, marcada como heredada y con un link a su tarjeta: los miembros
+ * nunca reciben remediacion propia (el representante hace la llamada LLM) y
+ * sin esto el reporte mostraba un TP sin ningun arreglo — un agente que lo
+ * siguiera podia corregir el lockfile del representante y dejar este.
+ */
+function renderRemediation(finding: TomoFinding, representative: TomoFinding | undefined): string {
+  const own = finding.remediation;
+  const inherited =
+    own === undefined && finding.isGroupRepresentative === false ? representative : undefined;
+  const remediation = own ?? inherited?.remediation;
   if (remediation === undefined) return '';
   const snippet =
     remediation.fixedSnippet !== undefined
       ? `<pre>${escapeHtml(remediation.fixedSnippet)}</pre>`
       : '';
-  return `<div class="remediation">
-      <strong>Remediation:</strong> ${escapeHtml(remediation.summary)}
+  const note =
+    inherited !== undefined
+      ? `<p class="inherited-note">Same finding as the group representative at ` +
+        `<a href="#${escapeHtml(anchorOf(inherited))}"><code>${escapeHtml(locationOf(inherited))}</code></a>, ` +
+        `which carries the Brain Layer remediation for the whole group. Apply it at ` +
+        `<code>${escapeHtml(locationOf(finding))}</code> as well.</p>`
+      : '';
+  return `<div class="remediation${inherited !== undefined ? ' inherited' : ''}">
+      <strong>Remediation${inherited !== undefined ? ' (inherited from the group representative)' : ''}:</strong> ${escapeHtml(remediation.summary)}
       <p>${escapeHtml(remediation.recommendation)}</p>
       ${snippet}
+      ${note}
     </div>`;
 }
 
+/** Tipo de un grupo SCA del tomo (paquete + hallazgos + version objetivo). */
+type TomoGroup = NonNullable<Tomo['groups']>[number];
+
+/** Notas de un grupo del plan: heterogeneidad y override de dependencia transitiva. */
+function renderPlanNotes(group: TomoGroup): string {
+  const notes: string[] = [];
+  const { remediation } = group;
+  if (remediation.heterogeneous) {
+    notes.push(
+      `<p class="plan-note">Fixes exist on several major versions (separated by “/”). ` +
+        `Upgrade each installed copy to the target of its own major version; moving to another ` +
+        `major version is a breaking change to evaluate separately.</p>`,
+    );
+  }
+  const directive = remediation.overrideDirective;
+  if (directive !== undefined) {
+    const pinners =
+      directive.pinnedBy.length > 0
+        ? ` (pinned by <code>${escapeHtml(directive.pinnedBy.join(', '))}</code>)`
+        : '';
+    const caveat = directive.hasSiblingFixedCopy
+      ? `A fixed copy already exists top-level, but a transitive dependency${pinners} pins a ` +
+        `vulnerable nested copy: upgrading the top-level package alone will <strong>not</strong> ` +
+        `fix it. Add this ${escapeHtml(directive.manager)} override to <code>package.json</code>, ` +
+        `regenerate the lockfile and test the pinning package:`
+      : `It is a transitive dependency${pinners}. A plain update may suffice; if the vulnerable ` +
+        `nested copy persists, add this ${escapeHtml(directive.manager)} override to ` +
+        `<code>package.json</code>, regenerate the lockfile and test the pinning package:`;
+    notes.push(`<p class="plan-note">${caveat}</p><pre>${escapeHtml(directive.snippet)}</pre>`);
+  }
+  return notes.join('');
+}
+
+/**
+ * Plan de actualizacion por paquete (grupos SCA del tomo): la version que
+ * resuelve TODOS los CVE conocidos del paquete (maximo por major track). Es
+ * el mismo calculo que la seccion "SCA grouped remediations" del sidebar.
+ * Las remediaciones por hallazgo suelen citar el minimo de un solo CVE;
+ * seguirlas una por una puede quedarse corto. Cubre tambien los hallazgos
+ * inconclusos, que no reciben remediacion del Brain Layer.
+ */
+function renderUpgradePlan(tomo: Tomo): string {
+  const groups = tomo.groups ?? [];
+  if (groups.length === 0) return '';
+  const rows = groups
+    .map((group) => {
+      const paths = [...new Set(group.findings.map((f) => f.location.path))].sort();
+      const target = group.remediation.noFixAvailable
+        ? 'No fix available'
+        : `<code>${escapeHtml(group.remediation.display)}</code>`;
+      return (
+        `<tr><td><code>${escapeHtml(group.familyKey)}</code></td>` +
+        `<td>${String(group.findings.length)}</td>` +
+        `<td>${paths.map((p) => `<code>${escapeHtml(p)}</code>`).join('<br>')}</td>` +
+        `<td>${target}${renderPlanNotes(group)}</td></tr>`
+      );
+    })
+    .join('');
+  return `<h2>Upgrade plan (${String(groups.length)} package${groups.length === 1 ? '' : 's'})</h2>
+<p class="meta">One upgrade per vulnerable package: the target is the version that fixes every
+known CVE of that package in this scan (highest fix per major version), so it can be higher than
+the minimum quoted by an individual finding's remediation. It covers every dependency finding,
+including those triaged as inconclusive.</p>
+<table class="plan">
+  <thead><tr><th>Package</th><th>Findings</th><th>Lockfiles</th><th>Upgrade to</th></tr></thead>
+  <tbody>${rows}</tbody>
+</table>`;
+}
+
 /** Renderiza un hallazgo como una tarjeta. */
-function renderFinding(finding: TomoFinding): string {
+function renderFinding(
+  finding: TomoFinding,
+  representativeByGroup: ReadonlyMap<string, TomoFinding>,
+): string {
+  const representative =
+    finding.groupId !== undefined ? representativeByGroup.get(finding.groupId) : undefined;
   const loc = `${finding.location.path}:${String(finding.location.startLine)}`;
   const lifecycle =
     finding.lifecycleState !== 'new'
@@ -150,7 +257,7 @@ function renderFinding(finding: TomoFinding): string {
           .map((ref) => `<span class="chip">${escapeHtml(ref)}</span>`)
           .join('')}</div>`
       : '';
-  return `<article class="finding ${severityClass(finding.severity)}">
+  return `<article class="finding ${severityClass(finding.severity)}" id="${escapeHtml(anchorOf(finding))}">
       <div class="finding-head">
         <span class="badge ${severityClass(finding.severity)}">${escapeHtml(finding.severity)}</span>
         <span class="chip">${escapeHtml(finding.category)}</span>
@@ -160,7 +267,7 @@ function renderFinding(finding: TomoFinding): string {
       <p class="finding-msg">${escapeHtml(finding.message)}</p>
       ${renderTriage(finding)}
       ${renderContext(finding)}
-      ${renderRemediation(finding)}
+      ${renderRemediation(finding, representative)}
       ${refs}
     </article>`;
 }
@@ -193,8 +300,17 @@ export function renderTomoHtml(tomo: Tomo): string {
   const sorted = [...tomo.findings].sort(
     (a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity],
   );
+  // Representante de cada grupo de triage, para la remediacion heredada.
+  const representativeByGroup = new Map<string, TomoFinding>();
+  for (const finding of tomo.findings) {
+    if (finding.groupId !== undefined && finding.isGroupRepresentative === true) {
+      representativeByGroup.set(finding.groupId, finding);
+    }
+  }
   const findingsHtml =
-    sorted.length > 0 ? sorted.map(renderFinding).join('\n') : '<p class="meta">No findings. ✓</p>';
+    sorted.length > 0
+      ? sorted.map((f) => renderFinding(f, representativeByGroup)).join('\n')
+      : '<p class="meta">No findings. ✓</p>';
   // Conteos de triage con etiquetas legibles; se omite la seccion sin triage.
   const triageLabeled: Record<string, number> = {};
   for (const [key, count] of Object.entries(summary.byTriage)) {
@@ -239,6 +355,8 @@ ${triageSection}
 <p class="meta">Scan started ${escapeHtml(tomo.methodology.startedAt)},
 finished ${escapeHtml(tomo.methodology.finishedAt)}.</p>
 ${renderMethodology(tomo)}
+
+${renderUpgradePlan(tomo)}
 
 <h2>Findings (${String(sorted.length)})</h2>
 ${findingsHtml}

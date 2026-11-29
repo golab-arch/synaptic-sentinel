@@ -138,4 +138,92 @@ describe('renderTomoHtml', () => {
     expect(html).toContain('usar JSON.parse en vez de eval');
     expect(html).toContain('JSON.parse(req.query.expr)');
   });
+
+  it('un miembro de grupo sin remediacion hereda la del representante (con link)', () => {
+    const rep = makeFinding({
+      fingerprint: 'fp-rep',
+      location: { path: 'package-lock.json', startLine: 1 },
+    });
+    const member = makeFinding({
+      fingerprint: 'fp-member',
+      location: { path: 'packages/web/package-lock.json', startLine: 1 },
+    });
+    const verdict = (fingerprint: string, isGroupRepresentative: boolean) => ({
+      id: randomUUID(),
+      scanId: 'scan-1',
+      fingerprint,
+      classification: 'true_positive' as const,
+      confidence: 0.75,
+      rationale: 'r',
+      agentId: 'triage',
+      groupId: 'g-1',
+      isGroupRepresentative,
+      createdAt: '2026-05-21T00:00:00.000Z',
+    });
+    const html = renderTomoHtml(
+      buildTomo(makeOutcome(), [rep, member], meta, {
+        triageVerdicts: [verdict('fp-rep', true), verdict('fp-member', false)],
+        remediationSuggestions: [
+          {
+            id: randomUUID(),
+            scanId: 'scan-1',
+            fingerprint: 'fp-rep',
+            summary: 'upgrade the package',
+            recommendation: 'npm install pkg@^2.0.1',
+            agentId: 'remediation',
+            createdAt: '2026-05-21T00:00:00.000Z',
+          },
+        ],
+      }),
+    );
+    // La recomendacion aparece 2 veces: propia (representante) + heredada (miembro).
+    expect(html.split('npm install pkg@^2.0.1')).toHaveLength(3);
+    expect(html).toContain('Remediation (inherited from the group representative):');
+    expect(html).toContain(`href="#finding-${String(rep['id'])}"`);
+    expect(html).toContain(`id="finding-${String(rep['id'])}"`);
+    expect(html).toContain('Apply it at <code>packages/web/package-lock.json:1</code> as well.');
+  });
+
+  it('sin grupo ni remediacion no inventa una remediacion heredada', () => {
+    const html = renderTomoHtml(buildTomo(makeOutcome(), [makeFinding()], meta));
+    expect(html).not.toContain('inherited from the group representative');
+  });
+});
+
+describe('renderTomoHtml — Upgrade plan', () => {
+  const scaFinding = (pkg: string, cve: string, fixVersions: string[], lockfile: string) =>
+    makeFinding({
+      scoutId: 'trivy',
+      category: 'SCA',
+      ruleId: cve,
+      title: `${pkg}: ${cve}`,
+      location: { path: lockfile, startLine: 1 },
+      fingerprint: `${lockfile}:${pkg}:${cve}`,
+      sca: { packageName: pkg, installedVersion: '1.3.3', fixVersions },
+    });
+
+  it('lista una version objetivo por paquete que cubre todos sus CVE', () => {
+    const findings = [
+      scaFinding('node-forge', 'CVE-1', ['1.4.0'], 'package-lock.json'),
+      scaFinding('node-forge', 'CVE-2', ['1.4.3'], 'package-lock.json'),
+      scaFinding('node-forge', 'CVE-3', ['1.4.1'], 'packages/web/package-lock.json'),
+    ];
+    const html = renderTomoHtml(buildTomo(makeOutcome(), findings, meta));
+    expect(html).toContain('<h2>Upgrade plan (1 package)</h2>');
+    const plan = html.slice(
+      html.indexOf('<table class="plan">'),
+      html.indexOf('</table>', html.indexOf('<table class="plan">')),
+    );
+    expect(plan).toContain('<code>node-forge</code>');
+    expect(plan).toContain('<td>3</td>');
+    expect(plan).toContain('<code>1.4.3</code>');
+    expect(plan).toContain(
+      '<code>package-lock.json</code><br><code>packages/web/package-lock.json</code>',
+    );
+  });
+
+  it('sin hallazgos de dependencias no emite la seccion', () => {
+    const html = renderTomoHtml(buildTomo(makeOutcome(), [makeFinding()], meta));
+    expect(html).not.toContain('Upgrade plan');
+  });
 });
