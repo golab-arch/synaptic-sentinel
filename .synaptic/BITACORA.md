@@ -6396,5 +6396,241 @@ Each entry follows this structure:
 
 ---
 
+
+---
+## CICLO: 59
+**Timestamp**: 2026-07-14T00:27:01.154Z
+**Trace ID**: `cycle-59-1783988821154`
+**Agente**: vscode-extension
+**Fase**: CYCLE
+**Decision**: N/A
+**Resultado**: SUCCESS
+**Duracion**: 88.2s
+
+**Prompt Original**:
+```
+Como es el estado del desarrollo del proyecto actualmente
+```
+
+**Decision Gate Presentado**: Ninguno (ciclo de analisis, sin DG)
+
+**Opcion Elegida**: N/A
+
+**Artefactos Generados**:
+- Ninguno
+
+**Modelo**: deepseek/deepseek-v4-pro
+**Tools**: Glob, Bash, Read
+
+**Metricas**:
+- Cumplimiento protocolo: 100%
+- Decision Gate presentado: NO
+- Memoria actualizada: YES
+- Tests generados: NO
+- Reformulaciones necesarias: 0
+
+
+
+
+
+**Synaptic Strength**: 100%
+
+---
+
+
+---
+## CICLO: 60
+**Timestamp**: 2026-07-14T00:37:25.210Z
+**Trace ID**: `cycle-60-1783989445210`
+**Agente**: vscode-extension
+**Fase**: CYCLE
+**Decision**: N/A
+**Resultado**: SUCCESS
+**Duracion**: 459.4s
+
+**Prompt Original**:
+```
+genera un grafo de la app
+```
+
+**Decision Gate Presentado**: Ninguno (ciclo de analisis, sin DG)
+
+**Opcion Elegida**: N/A
+
+**Artefactos Generados**:
+- Ninguno
+
+**Modelo**: deepseek/deepseek-v4-pro
+**Tools**: synaptic_emit_compliance_check, Bash, synaptic_emit_phase_status, Glob, Write
+
+**Metricas**:
+- Cumplimiento protocolo: 100%
+- Decision Gate presentado: NO
+- Memoria actualizada: YES
+- Tests generados: NO
+- Reformulaciones necesarias: 0
+
+
+
+
+
+**Synaptic Strength**: 100%
+
+---
+
 *SYNAPTIC Protocol v3.0 - Continuous Logging Active*
-*Last Updated: 2026-07-08T23:05:00.000Z*
+*Last Updated: 2026-07-14T00:37:07.090Z*
+
+
+---
+
+### Cycle 59 — Architecture Graph Generation
+
+**Trace ID**: cycle-59-1783989427091
+**Agente**: deepseek/deepseek-v4-pro
+**Fase**: CYCLE
+**Decision**: N/A
+**Resultado**: SUCCESS
+
+**Prompt Original**:
+
+
+**Decision Gate Presentado**: Ninguno (ejecucion directa)
+
+**Opcion Elegida**: N/A
+
+**Artefactos Generados**:
+- docs/architecture/architecture-graph.mmd — Mermaid diagram (133 lines, 6 subgraphs)
+- docs/architecture/architecture-graph.html — Interactive HTML viewer
+
+**Modelo**: deepseek/deepseek-v4-pro
+**Tools**: Bash, Glob, Read
+
+**Metricas**:
+- Cumplimiento protocolo: 100%
+- Decision Gate presentado: NO
+- Tests generados: NO
+
+**Notas**:
+- Grafo cubre 7 packages, 5 scouts, 3 brain agents, 5+ LLM providers
+- HTML incluye leyenda de colores, stats dashboard, pipeline docs
+
+
+---
+
+### Entry #202 — Export Report (Cycle 121) FEATURE_IMPLEMENTED: comando "Export Report..." en la extensión — HTML / SARIF 2.1.0 / JSON del último scan sin re-escanear
+
+```json
+{
+  "timestamp": "2026-11-28T12:03:29.000Z",
+  "cycle": 121,
+  "phase": 12,
+  "action": "FEATURE_IMPLEMENTED",
+  "details": {
+    "Export_Report": {
+      "title": "Nuevo comando de Command Palette 'SYNAPTIC Sentinel: Export Report...' — cierra el gap de que los reportes JSON/HTML/SARIF 2.1.0 solo eran accesibles via flags del CLI scan (--export / --export-html / --export-sarif) y la extensión no exponía ninguna exportación.",
+      "user_motivation": "Usuario preguntó cómo acceder a los reportes JSON/HTML/SARIF ('¿es después de cada corrida? ¿se pueden descargar?'). Diagnóstico: opt-in solo via CLI; la extensión solo escribía tomo.json a un temp dir para hidratar el sidebar. Usuario pidió 'agrega el comando Export Report a la extensión'.",
+      "deliverable_cli_show": "packages/cli/src/commands/show.ts: `show` acepta --export-html y --export-sarif además de --export (JSON). Fallback stdout intacto cuando no hay flag. USAGE actualizado en packages/cli/src/index.ts.",
+      "deliverable_extension": "cli-runner.ts: runCliExportReport (format html|sarif|json → flag de show), lanza si la CLI falla. index.ts: comando synaptic-sentinel.exportReport — QuickPick formato → showSaveDialog (default .sentinel/sentinel-report-<fecha>.<ext>) → withProgress → acciones 'Open in Browser' (HTML) / 'Open' (SARIF/JSON) + 'Reveal in File Explorer'. package.json: contributes.commands.",
+      "design_decision_reuse_show": "Usa `show` (DG-103 A) en lugar de `scan`: costo 0 (sin scanners ni Brain Layer), incluye triage + context + remediation ya persistidos. Sin colony.db → error accionable del CLI 'Run scan first'.",
+      "tests": "+1 show.test.ts (HTML + SARIF 2.1.0 con results), +1 cli-runner.test.ts (runCliExportReport error path). 281 unit tests cli + vscode-extension verdes; typecheck + lint + prettier verdes.",
+      "artifact_capture": "synaptic-sentinel-0.3.23-step-export-report.vsix (SHA-256 f3e60a698f5ce57561dbe0cee00e01435224d9779b61faa3945f75d86345721b). Sin version bump.",
+      "empirical_validation": "Usuario validó en Extension Development Host contra SYNAPTIC_SAAS: 'ya funciona el export'. CLI bundleado sobre SAAS: SARIF 2.1.0 con 44 results + HTML.",
+      "commit": "7d20aa2 feat(vscode-extension): Export Report command (rebased sobre 68a1b16, README fix remoto).",
+      "anti_optimismo": "(1) Solo Command Palette — sin botón en el sidebar (candidato follow-up). (2) SARIF no validado contra un upload real a GitHub Code Scanning. (3) Exporta siempre el ÚLTIMO scan; sin selector de scans históricos."
+    }
+  },
+  "outcome": "SUCCESS",
+  "synapticStrength": 100,
+  "complianceScore": 100
+}
+```
+
+---
+
+### Entry #203 — Stale lock (Cycle 122) HOTFIX_APPLIED: recuperación de colony.db.lock huérfano + error accionable (revisión de DG-092 A para este caso)
+
+```json
+{
+  "timestamp": "2026-11-29T01:09:58.000Z",
+  "cycle": 122,
+  "phase": 12,
+  "action": "HOTFIX_APPLIED",
+  "details": {
+    "Stale_Lock_Recovery": {
+      "title": "Scan en Extension Development Host sobre SYNAPTIC_SAAS falló con 'Database is locked'. Root cause: lock huérfano de node-sqlite3-wasm.",
+      "root_cause_verified": "node-sqlite3-wasm implementa el lock SQLite con mkdirSync(`<db>.lock`) y lo borra (rmdirSync) al unlock (verificado en dist/node-sqlite3-wasm.js: _nodejsLock / _nodejsUnlock). SYNAPTIC_SAAS/.sentinel/colony.db.lock existía VACÍO con fecha 2026-08-07 (colony.db sin escrituras desde 2026-07-05, sin -journal, sin procesos CLI vivos) → proceso muerto con lock tomado. La hidratación del sidebar falla silenciosa, por eso no se había visto antes.",
+      "secondary_bug": "El driver NO toma el lock en `new Database()` — el 'database is locked' sale en el primer statement (db.exec(schema)), que estaba FUERA del try/catch de DG-092 A → el mensaje accionable nunca aparecía. Reproducido aislado con lock-dir simulado.",
+      "operational_fix": "Borrado manual (rmdir, solo si vacío) del lock huérfano de SYNAPTIC_SAAS tras verificar 0 procesos y 0 journal. Verificado con CLI bundleado: show --export-sarif/--export-html OK, sin lock residual.",
+      "decision_gate": "DG con 3 opciones (auto-recuperar si es viejo / solo mensaje accionable / auto-recuperar siempre). Usuario eligió 'Auto-recuperar si es viejo (Recommended)'. Revisa DG-092 A 'no auto-fix' SOLO para este caso: ColonyDb es 100% síncrono (0 async; BEGIN..COMMIT son lotes síncronos) → lock vivo dura ms-segundos, uno de minutos es huérfano con seguridad.",
+      "deliverable": "packages/core/src/colony/colony-db.ts: STALE_LOCK_THRESHOLD_MS = 5 min exportado; ColonyDb.open(path, options?) con onWarning / staleLockThresholdMs / now inyectables. Lock > 5 min y sin -journal → rmdirSync + aviso stderr ('Recovered a stale colony.db lock ... (N days old)'). Lock reciente o con -journal → NO se toca; error nombra ruta exacta + antigüedad + acción (+ 'do NOT delete the journal'). db.exec(schema) envuelto en el manejo de error (cierra db y lanza describeOpenFailure). console.warn (no process.emitWarning) porque la extensión lanza la CLI con NODE_NO_WARNINGS=1.",
+      "tests": "+4 colony-db.test.ts: lock viejo sin journal recuperado + aviso; lock reciente intacto + error con ruta; lock viejo + journal intacto + nota journal; sin lock sin avisos. 903 unit tests verdes. E2E con CLI bundleado sobre COPIA de la DB de SAAS: lock reciente → error accionable; lock 2026-08-07 → recuperado (112 days old) + export OK.",
+      "artifact_capture": "synaptic-sentinel-0.3.23-step-stale-lock.vsix (SHA-256 d37e4d45663ed776bc94c507e8c5a9e383a4932ece1c79818d42aaeb077ffac5).",
+      "commit": "080d64d fix(core): recover stale colony.db.lock + surface actionable lock error.",
+      "anti_optimismo": "(1) Un proceso legítimamente suspendido > 5 min con el lock (debugger pausado) podría perderlo — escenario no observado. (2) Lock + -journal huérfano sigue requiriendo acción manual (diseño conservador: SQLite necesita el journal para rollback). (3) La recuperación en la hidratación del sidebar (runCliShow) es silenciosa — el aviso solo se ve en scan/triage."
+    }
+  },
+  "outcome": "SUCCESS",
+  "synapticStrength": 100,
+  "complianceScore": 100
+}
+```
+
+---
+
+### Entry #204 — Model picker paso 1 (Cycle 123) FEATURE_IMPLEMENTED: combo de modelos por provider en el panel Brain Layer Providers
+
+```json
+{
+  "timestamp": "2026-11-29T01:10:00.000Z",
+  "cycle": 123,
+  "phase": 12,
+  "action": "FEATURE_IMPLEMENTED",
+  "details": {
+    "Model_Picker": {
+      "title": "Cada fila de Active Configuration suma un segundo combo con los modelos de chat del provider elegido, listados en vivo con la API key del usuario — evita buscar el id del modelo en internet y tipearlo a mano.",
+      "user_motivation": "Usuario: 'me gustaría que se pudiese elegir también el modelo recuperado automáticamente para ese proveedor ... mediante otro combo o lista desplegable'. Análisis de viabilidad presentado → usuario 'GO al paso 1'.",
+      "endpoints_verified": "Verificados contra doc oficial antes de codificar: OpenAI-compatible GET {baseUrl}/models Bearer (openai, groq, deepseek, mistral, together, fireworks, xai); perplexity GET /v1/models (su baseUrl de chat no lleva /v1); anthropic GET /v1/models?limit=1000 con x-api-key + anthropic-version; gemini endpoint NATIVO v1beta/models con x-goog-api-key filtrado por generateContent (el /openai/models compat no está documentado oficialmente y hay reportes de 401). bedrock/azure → manual. ollama → /api/tags existente. Probe sin credenciales: 9x 401 + xAI 400, 0x 404.",
+      "deliverable_model_catalog": "packages/vscode-extension/src/model-catalog.ts (nuevo): listProviderModels (nunca lanza; mensajes sin la key; timeout 10 s), extractChatModelIds puro (acepta {data}, array plano Together, {models} Gemini; filtra embeddings/audio/imagen/moderación/rerank; Together type=chat; Groq active=false; Anthropic conserva orden nuevo→viejo), supportsModelListing, describeHttpError (400 xAI → 'check the API key').",
+      "deliverable_host": "settings-view.ts: mensaje list-models resuelto en el extension host (invariante DG-074 B: la API key nunca cruza al webview, solo nombres); cache por sesión del panel (Map<provider, Promise>) deduplica los 3 agentes, invalidada en set-key/delete-key, errores no cacheados.",
+      "deliverable_webview": "settings-content.ts: <select data-agent-field=model-pick> por agente (deshabilitado hasta respuesta); script pide list-models al abrir y al cambiar provider; opciones via createElement/textContent (nunca innerHTML); elegir copia el id al input, que sigue editable. Hallazgo pre-existente NO tocado: el comentario '// Inicial' concatenado sin newline se come send('ready') — código muerto que, si se 'arreglara', crearía un loop infinito ready→render.",
+      "deliverable_agents": "agents/src/provider-registry.ts: export OPENAI_COMPAT_DEFAULT_BASE_URLS (fuente única de verdad de baseUrls).",
+      "tests": "+19 (model-catalog.test.ts + settings-content.test.ts), incluye test de sintaxis del script inline via new Function (la concatenación en una línea no la valida TypeScript). 922 unit tests verdes.",
+      "artifact_capture": "synaptic-sentinel-0.3.23-step-model-picker.vsix (SHA-256 793a216da535c197040192ba9abda6aa2eafa4830ce70ae60f7472810d6b6f98).",
+      "empirical_validation": "Usuario validó en Extension Development Host: 'funciona'.",
+      "commit": "2bdaed3 feat(vscode-extension): model picker in Brain Layer Providers panel.",
+      "anti_optimismo": "(1) baseUrl override de agents.yaml NO se usa para listar — usa la default del provider. (2) Filtro de no-chat es heurístico; puede colar o excluir algún modelo (mitigado: input editable). (3) Presencia en /models no garantiza compatibilidad con prompts + JSON estructurado del Brain Layer."
+    }
+  },
+  "outcome": "SUCCESS",
+  "synapticStrength": 100,
+  "complianceScore": 100
+}
+```
+
+---
+
+### Entry #205 — Model picker paso 2 (Cycle 124) FEATURE_IMPLEMENTED: validación real de API key en el botón Test (reemplaza placeholder DG-074 B)
+
+```json
+{
+  "timestamp": "2026-11-29T01:45:57.000Z",
+  "cycle": 124,
+  "phase": 12,
+  "action": "FEATURE_IMPLEMENTED",
+  "details": {
+    "Real_Test_Key": {
+      "title": "El botón Test de Managed Credentials era un placeholder (DG-074 B) que solo verificaba presencia en SecretStorage y siempre marcaba 'tested'. Ahora valida la key contra el provider listando sus modelos (request autenticado y gratuito — mismo camino que el model picker).",
+      "deliverable": "model-catalog.ts: credentialTestOutcome(provider, result) puro + flag keyAccepted en ModelListResult (200 sin modelos de chat = key válida). settings-view.ts test-key: 'Testing the key against the provider…' → request fresca sin cache → tested ('Key accepted by <provider> — N chat models available') | error con motivo real (HTTP 401, xAI 400, timeout, red). Éxito refresca la cache del picker. bedrock/azure quedan 'configured' con mensaje honesto en lugar de un 'tested' falso.",
+      "tests": "+4 credentialTestOutcome, 1 ajustado (keyAccepted). 926 unit tests verdes.",
+      "artifact_capture": "synaptic-sentinel-0.3.23-step-real-test-key.vsix (SHA-256 006d344552e40303e881ebab1862c41957290011db0ed1f683f39812cdb12b96).",
+      "empirical_validation": "Usuario validó en Extension Development Host: 'funciona'.",
+      "commit": "1c7480b feat(vscode-extension): real API key validation in the Test button.",
+      "anti_optimismo": "(1) Test no deshabilita el botón durante la request — doble click lanza 2 requests (inocuo). (2) bedrock/azure siguen sin validación de red. (3) Una key válida con cuota agotada podría listar modelos OK y fallar en triage (listar no consume cuota)."
+    }
+  },
+  "outcome": "SUCCESS",
+  "synapticStrength": 100,
+  "complianceScore": 100
+}
+```

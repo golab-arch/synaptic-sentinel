@@ -3,8 +3,8 @@
   "projectId": "sentinel-1779304140796",
   "projectName": "SENTINEL",
   "initializedAt": "2026-05-20T19:09:00.816Z",
-  "lastActivity": "2026-07-08T23:05:00.000Z",
-  "currentCycle": 58,
+  "lastActivity": "2026-11-29T02:00:00.000Z",
+  "currentCycle": 60,
   "currentPhase": 12,
   "synapticStrength": 100,
   "enforcement": {
@@ -19,7 +19,7 @@
   "agentState": {
     "complianceScore": 100,
     "violationsCount": 0,
-    "successfulCycles": 119,
+    "successfulCycles": 123,
     "marketplacePublishedExtensionId": "RealGoLab.synaptic-sentinel",
     "marketplacePublishedVersion": "0.3.22",
     "marketplacePublishedVersion_url": "https://marketplace.visualstudio.com/items?itemName=RealGoLab.synaptic-sentinel",
@@ -57,7 +57,31 @@
     "predecessor_dgs_status": "DG-130 A Sub-A2 COMPLETED_VALIDATED_PASS_CATEGORICAL Baseline-14 (banner heurístico 3-path). DG-131 A Sub-A2 COMPLETED_VALIDATED_PASS_CATEGORICAL Baseline-15 post-hotfixes DG-131.0.1 placebo + DG-131.0.2 real (grouping + downgrade + rationale suffix + confidence-changed path #3 empirical).",
     "empirical_verification_pre_ship_dogfood": "Ran bundled CLI diff --path SYNAPTIC_SAAS via node dist/cli.mjs → 10 reclassified findings detectados ALL categorized as provider-changed (empirical evidence de cross-provider triage cycle histórico deepseek-v4-flash → deepseek-v4-pro). Structured JSON output validated: summary + reclassifiedByReason + arrays con reason + delta metrics + provider labels.",
     "acceptance_empirica_a_medir_baseline_16": "REINSTALL CLEAN wildcard 0.3.21 residual + install 0.3.22 step-132-1.vsix. SYNAPTIC_SAAS Re-triage all → terminal breakdown line + sidebar breakdown line matching. Run diff --json empíricamente + verify structured output. Run triage --fail-on-new-tp-critical 0 → exit 0 (no new critical TP con colony memory stable).",
-    "bitacora_entries": [183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201],
+    "bitacora_entries": [
+      183,
+      184,
+      185,
+      186,
+      187,
+      188,
+      189,
+      190,
+      191,
+      192,
+      193,
+      194,
+      195,
+      196,
+      197,
+      198,
+      199,
+      200,
+      201,
+      202,
+      203,
+      204,
+      205
+    ],
     "parenthesis_history": {
       "chema_alonso_marketing_content": {
         "started_at": "2026-07-08T21:30:00.000Z",
@@ -84,6 +108,16 @@
       "cycle_121_next_dg_candidates": {
         "B_agents_yaml_validation": "DG-134 A agents.yaml config validation better error messages (82% highest confidence) — 46-call 404 cascade fix documented desde Baseline-13",
         "C_sbom_export": "DG-134 A R21 SBOM export SPDX/CycloneDX (65% confidence) — compliance value speculative"
+      },
+      "user_directed_cycles_121_124": {
+        "recorded_at": "2026-11-29T02:00:00.000Z",
+        "note": "Ciclos dirigidos por el usuario fuera del roadmap FASE IV (Baseline-17 de DG-133 A no reportado en esta sesion). Validados empiricamente por el usuario en Extension Development Host.",
+        "entries": {
+          "202": "Export Report (HTML/SARIF/JSON) — 7d20aa2",
+          "203": "Stale colony.db.lock recovery (DG-092 A revisado) — 080d64d",
+          "204": "Model picker en Brain Layer Providers — 2bdaed3",
+          "205": "Test button valida la key de verdad — 1c7480b"
+        }
       }
     },
     "post_fase_iii_roadmap": {
