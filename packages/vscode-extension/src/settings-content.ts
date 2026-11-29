@@ -246,6 +246,12 @@ function renderAgentRow(
     '<span>/</span>',
     `<input type="text" data-agent-field="model" data-agent-id="${escapeHtml(agentId)}" ` +
       `value="${escapeHtml(active.model)}" placeholder="model name" style="min-width: 14rem;" />`,
+    // Combo de modelos: lo llena el script con la respuesta `models` del host
+    // (listado del provider). Elegir una opcion copia el id al campo de texto,
+    // que sigue siendo editable para ids que no esten en la lista.
+    `<select data-agent-field="model-pick" data-agent-id="${escapeHtml(agentId)}" ` +
+      `title="Models available for the selected provider" style="max-width: 16rem;" disabled>` +
+      '<option value="">loading models…</option></select>',
     `<button data-action="set-agent-provider" data-agent-id="${escapeHtml(agentId)}">Apply</button>`,
     '</div>',
   ].join('');
@@ -420,6 +426,57 @@ export function renderSettingsHtml(state: SettingsViewState, options: SettingsHt
     `const newModel = inpModel ? inpModel.value : '';` +
     `send('set-agent-provider', { agentId, provider: newProvider, model: newModel });` +
     `}` +
+    `});` +
+    // Combo de modelos por agente. Las opciones se crean con textContent
+    // (nunca innerHTML): los ids vienen de una API externa. Sin comentarios
+    // `//` dentro del script: se concatena en una sola linea.
+    `function agentEl(field, agentId) {` +
+    `return document.querySelector('[data-agent-field="' + field + '"][data-agent-id="' + agentId + '"]');` +
+    `}` +
+    `function setPickPlaceholder(pick, text, title) {` +
+    `pick.textContent = '';` +
+    `const opt = document.createElement('option');` +
+    `opt.value = ''; opt.textContent = text; pick.appendChild(opt);` +
+    `pick.title = title || text; pick.disabled = true;` +
+    `}` +
+    `function requestModels(agentId) {` +
+    `const sel = agentEl('provider', agentId);` +
+    `const pick = agentEl('model-pick', agentId);` +
+    `if (sel === null || pick === null) return;` +
+    `setPickPlaceholder(pick, 'loading models…');` +
+    `send('list-models', { agentId, provider: sel.value });` +
+    `}` +
+    `document.querySelectorAll('select[data-agent-field="provider"]').forEach((sel) => {` +
+    `const agentId = sel.getAttribute('data-agent-id');` +
+    `sel.addEventListener('change', () => requestModels(agentId));` +
+    `requestModels(agentId);` +
+    `});` +
+    `document.body.addEventListener('change', (e) => {` +
+    `const pick = e.target.closest('select[data-agent-field="model-pick"]');` +
+    `if (pick === null || pick.value === '') return;` +
+    `const inp = agentEl('model', pick.getAttribute('data-agent-id'));` +
+    `if (inp !== null) inp.value = pick.value;` +
+    `});` +
+    `window.addEventListener('message', (e) => {` +
+    `const m = e.data;` +
+    `if (m === null || typeof m !== 'object' || m.type !== 'models') return;` +
+    `const sel = agentEl('provider', m.agentId);` +
+    `const pick = agentEl('model-pick', m.agentId);` +
+    `if (sel === null || pick === null || sel.value !== m.provider) return;` +
+    `if (!m.ok) { setPickPlaceholder(pick, 'no model list — type it', String(m.error)); return; }` +
+    `const inp = agentEl('model', m.agentId);` +
+    `const current = inp !== null ? inp.value : '';` +
+    `pick.textContent = '';` +
+    `const head = document.createElement('option');` +
+    `head.value = ''; head.textContent = '▾ ' + m.models.length + ' models'; pick.appendChild(head);` +
+    `for (const id of m.models) {` +
+    `const opt = document.createElement('option');` +
+    `opt.value = String(id); opt.textContent = String(id);` +
+    `if (opt.value === current) opt.selected = true;` +
+    `pick.appendChild(opt);` +
+    `}` +
+    `pick.title = m.models.length + ' models available for ' + m.provider;` +
+    `pick.disabled = false;` +
     `});` +
     `// Inicial: pedirle a la extension el state actual.` +
     `send('ready', {});`;

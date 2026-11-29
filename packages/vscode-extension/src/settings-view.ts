@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import {
   AGENTS_CONFIG_FILENAME,
+  PROVIDER_NAMES,
   loadAgentsConfig,
   type AgentsConfig,
   type BrainAgentId,
@@ -17,6 +18,7 @@ import {
 } from '@synaptic-sentinel/agents';
 import { agentsYamlHasComments, renderAgentsYaml } from './agents-yaml-writer.js';
 import { mergeAgentConfig } from './agents-config-merge.js';
+import { listProviderModels, supportsModelListing, type ModelListResult } from './model-catalog.js';
 import {
   deleteProviderApiKey,
   getProviderApiKey,
@@ -62,6 +64,12 @@ export const SUPPRESS_HEAVY_MODEL_WARNING_KEY = 'synaptic-sentinel.suppressHeavy
  *                                el workspace con el provider/model elegido
  *                                para el agente indicado (merge sobre el
  *                                state activo)
+ *   - `list-models`            — lista los modelos de chat del provider
+ *                                elegido (con su API key, desde el host) y
+ *                                responde `{ type: 'models', agentId,
+ *                                provider, ok, models | error }`. Cache por
+ *                                sesion del panel; se invalida al guardar o
+ *                                borrar la key de ese provider.
  */
 export class SentinelSettingsViewProvider {
   /** Id del comando que abre el panel; contribuido en package.json. */
@@ -71,6 +79,12 @@ export class SentinelSettingsViewProvider {
   #panel: vscode.WebviewPanel | undefined;
   /** Status mutable de cada credencial (testStatus se persiste por session). */
   readonly #credentialStatus = new Map<SecretProviderName, CredentialStatus>();
+  /**
+   * Cache de listados de modelos por provider (promesa, para deduplicar
+   * requests concurrentes de los 3 agentes). Vive mientras el panel este
+   * abierto; se invalida por provider en `set-key` / `delete-key`.
+   */
+  readonly #modelCache = new Map<ProviderName, Promise<ModelListResult>>();
 
   constructor(
     private readonly secrets: vscode.SecretStorage,
@@ -99,6 +113,7 @@ export class SentinelSettingsViewProvider {
     this.#panel = panel;
     panel.onDidDispose(() => {
       this.#panel = undefined;
+      this.#modelCache.clear();
     });
     panel.webview.onDidReceiveMessage((message: unknown) => {
       void this.#onMessage(message);
@@ -272,6 +287,11 @@ export class SentinelSettingsViewProvider {
       return;
     }
 
+    if (msg.type === 'list-models') {
+      await this.#handleListModels(msg);
+      return;
+    }
+
     const provider =
       typeof msg.provider === 'string' ? (msg.provider as SecretProviderName) : undefined;
     if (provider === undefined) return;
@@ -285,6 +305,7 @@ export class SentinelSettingsViewProvider {
         return;
       }
       await setProviderApiKey(this.secrets, provider, apiKey);
+      this.#modelCache.delete(provider);
       this.#credentialStatus.set(provider, {
         configured: true,
         testStatus: 'pending',
@@ -296,6 +317,7 @@ export class SentinelSettingsViewProvider {
 
     if (msg.type === 'delete-key') {
       await deleteProviderApiKey(this.secrets, provider);
+      this.#modelCache.delete(provider);
       this.#credentialStatus.delete(provider);
       void vscode.window.showInformationMessage(`SYNAPTIC Sentinel: ${provider} API key deleted.`);
       await this.#render();
@@ -369,6 +391,55 @@ export class SentinelSettingsViewProvider {
       `SYNAPTIC Sentinel: ${agentId} agent now uses ${String(msg.provider)} / ${String(msg.model)}.`,
     );
     await this.#render();
+  }
+
+  /**
+   * Handler de `list-models`: valida agentId/provider, resuelve el listado
+   * (cache o red) y lo devuelve al webview. Solo viajan nombres de modelos
+   * o un mensaje de error — nunca la API key.
+   */
+  async #handleListModels(msg: { agentId?: unknown; provider?: unknown }): Promise<void> {
+    const panel = this.#panel;
+    if (panel === undefined) return;
+    const agentId = msg.agentId;
+    const provider = msg.provider;
+    if (
+      typeof agentId !== 'string' ||
+      !['triage', 'context', 'remediation'].includes(agentId) ||
+      typeof provider !== 'string' ||
+      !(PROVIDER_NAMES as readonly string[]).includes(provider)
+    ) {
+      return;
+    }
+    const providerName = provider as ProviderName;
+    let pending = this.#modelCache.get(providerName);
+    if (pending === undefined) {
+      pending = this.#fetchModels(providerName);
+      this.#modelCache.set(providerName, pending);
+    }
+    const result = await pending;
+    // Errores transitorios no se cachean: el proximo render reintenta.
+    if (!result.ok) this.#modelCache.delete(providerName);
+    void panel.webview.postMessage({ type: 'models', agentId, provider, ...result });
+  }
+
+  /** Resuelve el listado de modelos de un provider (nunca lanza). */
+  async #fetchModels(provider: ProviderName): Promise<ModelListResult> {
+    if (provider === 'ollama') {
+      const endpoint = 'http://localhost:11434';
+      const infos = await listOllamaModelsWithInfo(endpoint);
+      return infos.length > 0
+        ? { ok: true, models: infos.map((info) => info.name) }
+        : { ok: false, error: `Ollama is not reachable at ${endpoint} or has no models` };
+    }
+    if (!supportsModelListing(provider)) {
+      return { ok: false, error: `${provider}: type the model / deployment name manually` };
+    }
+    const apiKey = await getProviderApiKey(this.secrets, provider as SecretProviderName);
+    if (apiKey === undefined) {
+      return { ok: false, error: `no API key saved for ${provider}` };
+    }
+    return listProviderModels(provider, apiKey);
   }
 
   /**

@@ -230,6 +230,27 @@ describe('renderSettingsHtml — Provider selector (DG-090 A)', () => {
     expect((html.match(/data-action="set-agent-provider"/g) ?? []).length).toBe(3);
   });
 
+  it('renderea un combo de modelos por agente, deshabilitado hasta que llega el listado', () => {
+    const html = renderSettingsHtml(makeState(), HTML_OPTIONS);
+    const picks = html.match(/<select data-agent-field="model-pick"[^>]*>/g) ?? [];
+    expect(picks).toHaveLength(3);
+    for (const pick of picks) expect(pick).toContain('disabled');
+    // El script pide el listado al host y escucha la respuesta `models`.
+    expect(html).toContain("send('list-models'");
+    expect(html).toContain("m.type !== 'models'");
+    // Las opciones se crean via DOM (textContent), nunca innerHTML.
+    expect(html).not.toContain('innerHTML');
+  });
+
+  it('el script inline es JavaScript sintacticamente valido', () => {
+    // El script se arma concatenando strings en una sola linea: un `//` o
+    // una llave de mas no los detecta TypeScript. new Function solo parsea.
+    const html = renderSettingsHtml(makeState(), HTML_OPTIONS);
+    const script = /<script nonce="test-nonce">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
+    expect(script).toContain('requestModels');
+    expect(() => new Function(script)).not.toThrow();
+  });
+
   it('el dropdown SOLO lista providers con configured:true + ollama si available + el provider activo', () => {
     const html = renderSettingsHtml(
       makeState({

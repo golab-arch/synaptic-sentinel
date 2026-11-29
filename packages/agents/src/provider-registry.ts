@@ -31,8 +31,12 @@ import { OpenAiCompatibleLlmClient } from './openai-compatible-client.js';
  * el `baseUrl` desde el config si su provider mueve el endpoint.
  */
 
-/** Tabla de URLs base por defecto para providers OpenAI-compatible. */
-const OPENAI_COMPAT_DEFAULT_BASE_URLS: Readonly<Record<string, string>> = {
+/**
+ * Tabla de URLs base por defecto para providers OpenAI-compatible.
+ * Exportada para que el panel de providers de la extension liste modelos
+ * contra el mismo endpoint que usa el cliente (fuente unica de verdad).
+ */
+export const OPENAI_COMPAT_DEFAULT_BASE_URLS: Readonly<Record<string, string>> = {
   // No incluimos `openai` aqui: si baseUrl es undefined, el SDK usa el default
   // oficial https://api.openai.com/v1 .
   groq: 'https://api.groq.com/openai/v1',
