@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { ColonyDb } from '../../src/colony/colony-db.js';
 import { buildFpKnownPheromone } from '../../src/types/fp-known.js';
 
@@ -443,6 +443,75 @@ describe('ColonyDb (base en disco)', () => {
       const db = ColonyDb.open(':memory:');
       expect(db.getSchemaVersion()).toBe('7');
       db.close();
+    });
+  });
+
+  describe('ColonyDb.open — lock huerfano (colony.db.lock)', () => {
+    const lockDbPath = join(tmpdir(), `colony-lock-test-${randomUUID()}.db`);
+    const lockPath = `${lockDbPath}.lock`;
+    const journalPath = `${lockDbPath}-journal`;
+    const TEN_MIN = 10 * 60 * 1000;
+
+    /** Crea una DB valida y simula un proceso muerto con el lock tomado. */
+    function seedLockedDb(withJournal = false): void {
+      ColonyDb.open(lockDbPath).close();
+      mkdirSync(lockPath);
+      if (withJournal) writeFileSync(journalPath, '');
+    }
+
+    /** Mensaje de error de `ColonyDb.open` (o null si abrio). */
+    function openError(options: Parameters<typeof ColonyDb.open>[1]): string | null {
+      try {
+        ColonyDb.open(lockDbPath, options).close();
+        return null;
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+      }
+    }
+
+    afterEach(() => {
+      rmSync(lockPath, { recursive: true, force: true });
+      rmSync(journalPath, { force: true });
+      rmSync(lockDbPath, { force: true });
+    });
+
+    it('recupera un lock viejo sin journal: lo borra, avisa y abre', () => {
+      seedLockedDb();
+      const warnings: string[] = [];
+      const db = ColonyDb.open(lockDbPath, {
+        now: () => Date.now() + TEN_MIN,
+        onWarning: (m) => warnings.push(m),
+      });
+      expect(db.getSchemaVersion()).toBe('7');
+      db.close();
+      expect(existsSync(lockPath)).toBe(false);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(lockPath);
+    });
+
+    it('NO toca un lock reciente: error accionable con la ruta exacta', () => {
+      seedLockedDb();
+      const warnings: string[] = [];
+      const err = openError({ onWarning: (m) => warnings.push(m) });
+      expect(err).toMatch(/is locked: the lock folder/);
+      expect(err).toContain(lockPath);
+      expect(err).toContain('database is locked');
+      expect(existsSync(lockPath)).toBe(true);
+      expect(warnings).toHaveLength(0);
+    });
+
+    it('NO toca un lock viejo si hay -journal: avisa que no se borre el journal', () => {
+      seedLockedDb(true);
+      const err = openError({ now: () => Date.now() + TEN_MIN, onWarning: () => undefined });
+      expect(err).toContain(lockPath);
+      expect(err).toMatch(/-journal" file is also present.*do NOT/s);
+      expect(existsSync(lockPath)).toBe(true);
+    });
+
+    it('sin lock no emite avisos', () => {
+      const warnings: string[] = [];
+      ColonyDb.open(lockDbPath, { onWarning: (m) => warnings.push(m) }).close();
+      expect(warnings).toHaveLength(0);
     });
   });
 

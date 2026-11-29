@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmdirSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -114,6 +114,127 @@ function withStmt<T>(db: Database, sql: string, fn: (stmt: Statement) => T): T {
   } finally {
     stmt.finalize();
   }
+}
+
+/**
+ * Antiguedad a partir de la cual un `colony.db.lock` se considera huerfano.
+ *
+ * `node-sqlite3-wasm` implementa el lock de SQLite creando el directorio
+ * `<db>.lock` (mkdir atomico) y lo borra al liberar. Si el proceso muere con
+ * el lock tomado (VS Code cerrado a mitad de scan, kill, crash), el
+ * directorio queda y TODO acceso posterior falla con "database is locked"
+ * para siempre. Como `ColonyDb` es 100% sincrono (los BEGIN..COMMIT son
+ * lotes sincronos), un lock legitimo vive milisegundos-segundos: uno con
+ * minutos de antiguedad es huerfano con seguridad.
+ */
+export const STALE_LOCK_THRESHOLD_MS = 5 * 60 * 1000;
+
+/** Opciones de {@link ColonyDb.open}. */
+export interface ColonyDbOpenOptions {
+  /**
+   * Recibe el aviso cuando se recupera un lock huerfano. Default:
+   * `console.warn` (stderr) — visible en el pseudoterminal de la extension.
+   * No se usa `process.emitWarning` porque la extension lanza la CLI con
+   * `NODE_NO_WARNINGS=1` y el aviso se perderia.
+   */
+  readonly onWarning?: (message: string) => void;
+  /** Override del umbral de lock huerfano (tests). */
+  readonly staleLockThresholdMs?: number;
+  /** Reloj inyectable (tests). */
+  readonly now?: () => number;
+}
+
+/** Estado del lock-dir de una colony DB en disco. */
+interface LockState {
+  readonly lockPath: string;
+  readonly ageMs: number;
+  readonly hasJournal: boolean;
+}
+
+/** Inspecciona `<path>.lock`; `undefined` si no existe. */
+function inspectLock(path: string, now: number): LockState | undefined {
+  const lockPath = `${path}.lock`;
+  let mtimeMs: number;
+  try {
+    mtimeMs = statSync(lockPath).mtimeMs;
+  } catch {
+    return undefined;
+  }
+  return {
+    lockPath,
+    ageMs: Math.max(0, now - mtimeMs),
+    hasJournal: existsSync(`${path}-journal`),
+  };
+}
+
+/** Formatea una antiguedad en ms como texto corto ("12 min", "3 days"). */
+function formatAge(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return `${Math.floor(ms / 1000)} s`;
+  if (minutes < 120) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} h`;
+  return `${Math.floor(hours / 24)} days`;
+}
+
+/**
+ * Recupera un lock huerfano: si `<path>.lock` es mas viejo que el umbral y
+ * NO hay `-journal` (no quedo una escritura a medias), lo borra y avisa.
+ * `rmdirSync` solo borra directorios vacios — el lock-dir siempre lo es.
+ * Si el borrado falla, se ignora: el open fallara despues con el mensaje
+ * accionable de {@link describeOpenFailure}.
+ */
+function recoverStaleLock(
+  path: string,
+  now: number,
+  thresholdMs: number,
+  onWarning: (message: string) => void,
+): void {
+  const lock = inspectLock(path, now);
+  if (lock === undefined || lock.hasJournal || lock.ageMs < thresholdMs) return;
+  try {
+    rmdirSync(lock.lockPath);
+  } catch {
+    return;
+  }
+  onWarning(
+    `Recovered a stale colony.db lock left by an interrupted Sentinel run ` +
+      `(${formatAge(lock.ageMs)} old): removed "${lock.lockPath}".`,
+  );
+}
+
+/**
+ * Construye el error accionable de un open fallido (DG-092 A). Si el lock-dir
+ * existe (reciente, o con `-journal`), el mensaje nombra la ruta exacta y la
+ * accion; si no, cae a la lista generica de causas.
+ */
+function describeOpenFailure(path: string, err: unknown, now: number): Error {
+  const original = err instanceof Error ? err.message : String(err);
+  const lock = inspectLock(path, now);
+  if (lock !== undefined) {
+    const journalNote = lock.hasJournal
+      ? `\nA "${path}-journal" file is also present (an interrupted write): do NOT ` +
+        `delete it — SQLite uses it to roll the database back once the lock is gone.`
+      : '';
+    return new Error(
+      `colony.db at "${path}" is locked: the lock folder "${lock.lockPath}" exists ` +
+        `(created ${formatAge(lock.ageMs)} ago).\n` +
+        `If another Sentinel scan/triage is running (another VS Code window or ` +
+        `terminal on this workspace), wait for it to finish. Otherwise the lock was ` +
+        `left by an interrupted run: delete that folder and retry.` +
+        journalNote +
+        `\nOriginal SQLite error: ${original}`,
+    );
+  }
+  return new Error(
+    `Could not open colony.db at "${path}". This usually means one of:\n` +
+      `  (a) the file is locked by another Sentinel CLI run still in flight ` +
+      `(close other VS Code windows / kill stale node processes, then retry).\n` +
+      `  (b) Norton / Defender / corporate antivirus blocked the write — try ` +
+      `adding the workspace path to your AV exclusions.\n` +
+      `  (c) the workspace path is read-only or your user lacks write permissions.\n` +
+      `Original SQLite error: ${original}`,
+  );
 }
 
 /** Convierte una fila de la tabla `scans` en un objeto `Scan` validado. */
@@ -266,13 +387,25 @@ export class ColonyDb {
    * permisos, path inválido), envolvemos el error con un mensaje que
    * lista las 3 causas concretas observadas + el error SQLite original.
    *
-   * No intentamos "auto-fix" (mkdir, retry, delete lockfile) porque cada
+   * No intentamos "auto-fix" de mkdir / retry / AV / permisos porque cada
    * causa requiere acción del usuario distinta — el mensaje accionable
    * es el contrato. El caller (CLI commands) ya hace `mkdirSync(...,
    * { recursive: true })` antes de open, así que el dir-inexistente solo
    * se ve si el caller no hizo eso (e.g., tests con paths inválidos).
+   *
+   * **Excepcion: lock huerfano (revisa DG-092 A para este caso)**. Un
+   * `<db>.lock` mas viejo que {@link STALE_LOCK_THRESHOLD_MS} y sin
+   * `-journal` se borra automaticamente con aviso: la antiguedad lo
+   * distingue de un lock vivo con seguridad (ver la constante). Lock
+   * reciente o con journal → error accionable con la ruta exacta.
+   *
+   * El driver NO toma el lock al construir `Database`: el "database is
+   * locked" sale en el primer statement (el schema). Por eso ese primer
+   * `exec` tambien va dentro del manejo de error — antes quedaba fuera y
+   * el usuario veia el error crudo sin el mensaje accionable.
    */
-  static open(path: string): ColonyDb {
+  static open(path: string, options: ColonyDbOpenOptions = {}): ColonyDb {
+    const now = (options.now ?? Date.now)();
     if (path !== ':memory:') {
       const dir = dirname(path);
       if (!existsSync(dir)) {
@@ -282,23 +415,29 @@ export class ColonyDb {
             `caller created the directory before opening the database.`,
         );
       }
+      recoverStaleLock(
+        path,
+        now,
+        options.staleLockThresholdMs ?? STALE_LOCK_THRESHOLD_MS,
+        options.onWarning ?? ((message) => console.warn(message)),
+      );
     }
     let db: Database;
     try {
       db = new sqliteWasm.Database(path);
     } catch (err) {
-      const original = err instanceof Error ? err.message : String(err);
-      throw new Error(
-        `Could not open colony.db at "${path}". This usually means one of:\n` +
-          `  (a) the file is locked by another Sentinel CLI run still in flight ` +
-          `(close other VS Code windows / kill stale node processes, then retry).\n` +
-          `  (b) Norton / Defender / corporate antivirus blocked the write — try ` +
-          `adding the workspace path to your AV exclusions.\n` +
-          `  (c) the workspace path is read-only or your user lacks write permissions.\n` +
-          `Original SQLite error: ${original}`,
-      );
+      throw describeOpenFailure(path, err, now);
     }
-    db.exec(readFileSync(SCHEMA_PATH, 'utf8'));
+    try {
+      db.exec(readFileSync(SCHEMA_PATH, 'utf8'));
+    } catch (err) {
+      try {
+        db.close();
+      } catch {
+        /* el error original es el que importa */
+      }
+      throw describeOpenFailure(path, err, now);
+    }
     // Migraciones aditivas (v2: triage_verdicts, v3: context_explanations,
     // v4: remediation_suggestions): las tablas se crean via CREATE TABLE IF
     // NOT EXISTS en el schema, sin reconstruir nada; aqui se sincroniza la
