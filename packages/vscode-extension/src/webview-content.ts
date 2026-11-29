@@ -1,5 +1,5 @@
 import { triageLabel } from './diagnostics.js';
-import type { CostSummary, ExtensionFinding, ExtensionScanDiff } from './tomo.js';
+import type { CostCardData, ExtensionFinding, ExtensionScanDiff } from './tomo.js';
 
 /** Escapa los caracteres con significado en HTML (defensa anti-inyeccion). */
 export function escapeHtml(value: string): string {
@@ -170,6 +170,8 @@ const STYLE = `
     font-size: 0.9em; margin-left: 0.4rem; }
   .cost-card .cost-asof { color: var(--vscode-descriptionForeground);
     font-size: 0.9em; margin-left: 0.4rem; font-style: italic; }
+  .cost-card .cost-earlier { color: var(--vscode-editorWarning-foreground);
+    font-size: 0.9em; margin-top: 0.25rem; }
   .cost-card table { width: 100%; border-collapse: collapse;
     margin: 0.4rem 0 0.25rem; font-family: var(--vscode-editor-font-family), monospace; }
   .cost-card th, .cost-card td { padding: 0.15rem 0.4rem;
@@ -630,7 +632,7 @@ const STATE_HEADING_GLYPH: Readonly<Record<TriageState, string>> = {
  * (DG-085 A). La cost card no distingue por ahora; si hay drift entre
  * runs el usuario lo nota en el cost-history del CLI.
  */
-export function renderCostCard(summary: CostSummary): string {
+export function renderCostCard(summary: CostCardData): string {
   if (summary.rows.length === 0) {
     return (
       `<div class="cost-card">` +
@@ -646,6 +648,14 @@ export function renderCostCard(summary: CostSummary): string {
   const asOfHtml =
     summary.latestSessionAt !== undefined
       ? `<span class="cost-asof">as of ${escapeHtml(formatLastSessionAt(summary.latestSessionAt))}</span>`
+      : '';
+  // El triage recien corrido no hizo llamadas al LLM: la tabla es de una
+  // corrida anterior (posiblemente otro provider/modelo). Sin este aviso
+  // parecia el costo del provider recien configurado.
+  const earlierRunHtml =
+    summary.fromEarlierRun === true
+      ? `<div class="cost-earlier">The last triage made no LLM calls — ` +
+        `this is the most recent session with LLM calls.</div>`
       : '';
   const rowsHtml = summary.rows
     .map((row) => {
@@ -668,6 +678,7 @@ export function renderCostCard(summary: CostSummary): string {
     `<span class="cost-title">Brain Layer cost · ${escapeHtml(sessions)}</span>` +
     `<span class="cost-caveat">~estimated USD</span>` +
     asOfHtml +
+    earlierRunHtml +
     `<table>` +
     `<thead><tr>` +
     `<th>provider/model</th><th>agent</th>` +
@@ -1168,7 +1179,7 @@ function pickExactFix(
 export function renderTomoWebviewHtml(
   findings: readonly ExtensionFinding[],
   options: WebviewHtmlOptions,
-  costSummary?: CostSummary | null,
+  costSummary?: CostCardData | null,
   groups?: readonly {
     readonly familyKey: string;
     readonly findings: readonly {

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { renderTomoWebviewHtml } from './webview-content.js';
 import type {
-  CostSummary,
+  CostCardData,
   ExtensionFinding,
   ExtensionFindingGroup,
   ExtensionScanDiff,
@@ -24,7 +24,7 @@ export class SentinelTomoViewProvider implements vscode.WebviewViewProvider {
   #view: vscode.WebviewView | undefined;
   #findings: readonly ExtensionFinding[] = [];
   #groups: readonly ExtensionFindingGroup[] = [];
-  #costSummary: CostSummary | null = null;
+  #costSummary: CostCardData | null = null;
   #scanDiff: ExtensionScanDiff | undefined = undefined;
   #workspacePath: string | undefined;
 
@@ -48,7 +48,7 @@ export class SentinelTomoViewProvider implements vscode.WebviewViewProvider {
   update(
     workspacePath: string,
     findings: readonly ExtensionFinding[],
-    costSummary?: CostSummary | null,
+    costSummary?: CostCardData | null,
     groups?: readonly ExtensionFindingGroup[],
     scanDiff?: ExtensionScanDiff,
   ): void {

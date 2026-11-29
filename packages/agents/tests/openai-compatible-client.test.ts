@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   EmptyResponseError,
+  adaptParamsModeToError,
+  initialParamsMode,
   OpenAiCompatibleLlmClient,
   parseOpenAiCompatibleResponse,
   parseOpenAiCompatibleUsage,
@@ -194,6 +196,119 @@ describe('OpenAiCompatibleLlmClient.complete (vs openai SDK)', () => {
     const body = capturedBody as Record<string, unknown>;
     expect(body['max_tokens']).toBe(1024);
     expect(body['max_completion_tokens']).toBeUndefined();
+  });
+
+  it('trata gpt-6* y la o-series como modelos de razonamiento (no solo gpt-5*)', async () => {
+    for (const model of ['gpt-6.1-sol', 'o3-mini', 'o4-mini']) {
+      let capturedBody: unknown;
+      const fakeFetch = ((_url: string | URL, init?: RequestInit): Promise<Response> => {
+        capturedBody = init?.body !== undefined ? JSON.parse(String(init.body)) : undefined;
+        return Promise.resolve(
+          new Response(JSON.stringify(buildChatCompletion('ok')), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      }) as typeof fetch;
+      const client = new OpenAiCompatibleLlmClient({
+        apiKey: 'sk-x',
+        model,
+        fetchImpl: fakeFetch,
+        maxRetries: 0,
+      });
+      await client.complete({ system: 's', user: 'u' });
+      const body = capturedBody as Record<string, unknown>;
+      expect(body['max_completion_tokens'], model).toBe(8192);
+      expect(body['max_tokens'], model).toBeUndefined();
+      expect(body['temperature'], model).toBeUndefined();
+    }
+  });
+
+  it('se adapta a un 400 "Unsupported parameter: max_tokens" y lo recuerda', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fakeFetch = ((_url: string | URL, init?: RequestInit): Promise<Response> => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      bodies.push(body);
+      if ('max_tokens' in body) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: {
+                message:
+                  "Unsupported parameter: 'max_tokens' is not supported with this model. " +
+                  "Use 'max_completion_tokens' instead.",
+                type: 'invalid_request_error',
+                param: 'max_tokens',
+                code: 'unsupported_parameter',
+              },
+            }),
+            { status: 400, headers: { 'content-type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(buildChatCompletion('ok')), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    }) as typeof fetch;
+    const client = new OpenAiCompatibleLlmClient({
+      apiKey: 'sk-x',
+      model: 'future-reasoner-1',
+      fetchImpl: fakeFetch,
+      maxRetries: 0,
+    });
+
+    expect(await client.complete({ system: 's', user: 'u' })).toBe('ok');
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]?.['max_completion_tokens']).toBe(8192);
+    expect(bodies[1]?.['max_tokens']).toBeUndefined();
+
+    // La correccion persiste: la 2da llamada va directo con el parametro bueno.
+    await client.complete({ system: 's', user: 'u' });
+    expect(bodies).toHaveLength(3);
+    expect(bodies[2]?.['max_completion_tokens']).toBe(8192);
+  });
+
+  it('se adapta a un 400 "Unsupported value: temperature" (solo por mensaje)', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fakeFetch = ((_url: string | URL, init?: RequestInit): Promise<Response> => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      bodies.push(body);
+      if ('temperature' in body) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: {
+                message:
+                  "Unsupported value: 'temperature' does not support 0 with this model. " +
+                  'Only the default (1) value is supported.',
+              },
+            }),
+            { status: 400, headers: { 'content-type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(buildChatCompletion('ok')), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    }) as typeof fetch;
+    const client = new OpenAiCompatibleLlmClient({
+      apiKey: 'sk-x',
+      model: 'llama-3.3-70b-versatile',
+      fetchImpl: fakeFetch,
+      maxRetries: 0,
+    });
+
+    expect(await client.complete({ system: 's', user: 'u' })).toBe('ok');
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]?.['temperature']).toBeUndefined();
+    // Solo se corrige lo rechazado: sigue con max_tokens clasico.
+    expect(bodies[1]?.['max_tokens']).toBe(1024);
   });
 
   it('lanza si el endpoint responde con un estado de error (sin reintentos)', async () => {
@@ -464,4 +579,46 @@ describe('DG-125 A — retryOnEmptyContent helper', () => {
     expect(result.text).toBe('{"veredicto":"ok"}');
     expect(callCount).toBe(2); // 1 empty + 1 rescued
   }, 5000);
+});
+
+describe('initialParamsMode / adaptParamsModeToError', () => {
+  it('reconoce por nombre las familias de razonamiento de OpenAI y nada mas', () => {
+    for (const model of ['gpt-5-nano', 'gpt-5.1', 'gpt-6.1-sol', 'gpt-10', 'o1', 'o3-mini']) {
+      expect(initialParamsMode(model), model).toEqual({
+        maxCompletionTokens: true,
+        omitTemperature: true,
+      });
+    }
+    for (const model of [
+      'gpt-4o-mini',
+      'gpt-4.1',
+      'gpt-oss-120b',
+      'llama-3.3-70b',
+      'deepseek-v4-pro',
+    ]) {
+      expect(initialParamsMode(model), model).toEqual({
+        maxCompletionTokens: false,
+        omitTemperature: false,
+      });
+    }
+  });
+
+  it('solo corrige ante un parametro no soportado; otros errores devuelven undefined', () => {
+    const classic = { maxCompletionTokens: false, omitTemperature: false };
+    expect(
+      adaptParamsModeToError(
+        classic,
+        new Error("400 Unsupported parameter: 'max_tokens' is not supported"),
+      ),
+    ).toEqual({ maxCompletionTokens: true, omitTemperature: false });
+    expect(
+      adaptParamsModeToError(classic, new Error('401 Incorrect API key provided')),
+    ).toBeUndefined();
+    expect(adaptParamsModeToError(classic, 'not an error')).toBeUndefined();
+    // Ya corregido → no vuelve a corregir (evita loops).
+    const adapted = { maxCompletionTokens: true, omitTemperature: true };
+    expect(
+      adaptParamsModeToError(adapted, new Error("400 Unsupported parameter: 'max_tokens'")),
+    ).toBeUndefined();
+  });
 });

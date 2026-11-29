@@ -31,7 +31,7 @@ import {
   type DiagnosticInput,
   type DiagnosticLevel,
 } from './diagnostics.js';
-import type { ExtensionFinding } from './tomo.js';
+import { isCostFromEarlierRun, type ExtensionFinding } from './tomo.js';
 import {
   collectAllApiKeysAsEnv,
   deleteProviderApiKey,
@@ -564,6 +564,7 @@ async function triageWorkspace(
       setStatusTriaging(statusBar);
       try {
         const limit = limitOverride ?? readTriageLimitSetting();
+        const triageStartedAtMs = Date.now();
         await runCliTriage({
           cliEntry,
           workspacePath,
@@ -575,9 +576,20 @@ async function triageWorkspace(
             terminal.write(chunk);
           },
         });
-        // Re-escaneo silencioso: refresca el tomo con el triage (sin onOutput,
-        // para no duplicar un "show" de scan justo despues del de triage).
-        const tomo = await runCliScan({ cliEntry, workspacePath, signal: controller.signal });
+        // Refresca el sidebar desde colony.db con `show` (mismo camino que la
+        // hidratacion DG-103 A), SIN re-escanear. Antes se re-corrian los 5
+        // scanners en silencio: tardaba minutos (Trivy) sin output en la
+        // terminal y creaba un scan NUEVO distinto del triageado — el sidebar
+        // terminaba mostrando hallazgos que el triage nunca vio.
+        const tomo = await runCliShow({ cliEntry, workspacePath, signal: controller.signal });
+        if (tomo === null) {
+          setStatusResult(statusBar, previousCount);
+          void vscode.window.showWarningMessage(
+            'SYNAPTIC Sentinel: triage complete, but the results could not be reloaded ' +
+              'from colony.db. Run "Scan Workspace" to refresh the sidebar.',
+          );
+          return;
+        }
         lastScan = { workspacePath, findings: tomo.findings };
         renderDiagnostics(diagnostics, workspacePath, tomo.findings);
         // DG-099 A: lee el cost summary del ultimo triage session via
@@ -594,7 +606,12 @@ async function triageWorkspace(
         tomoView?.update(
           workspacePath,
           tomo.findings,
-          costSummary,
+          costSummary === null
+            ? null
+            : {
+                ...costSummary,
+                fromEarlierRun: isCostFromEarlierRun(costSummary, triageStartedAtMs),
+              },
           tomo.groups,
           tomo.summary.scanDiff,
         );
@@ -618,8 +635,9 @@ async function triageWorkspace(
  * Resuelve el caso de uso reportado en feedback empirico: el usuario
  * cambio de provider en `.sentinel/agents.yaml`, corrio Triage Findings,
  * y la CLI hizo skip de los 83 findings ya triagados (correcto pero
- * UX-engañoso: cero verdicts nuevos, cero cost). Re-triage limpia los
- * verdicts viejos y deja que el nuevo provider re-evalue.
+ * UX-engañoso: cero verdicts nuevos, cero cost). Re-triage deja que el
+ * nuevo provider re-evalue y reemplaza cada verdict solo cuando obtiene
+ * uno nuevo (un fallo conserva el anterior).
  */
 async function reTriageAllWorkspace(
   diagnostics: vscode.DiagnosticCollection,
@@ -642,9 +660,11 @@ async function reTriageAllWorkspace(
     return;
   }
   const pick = await vscode.window.showWarningMessage(
-    `SYNAPTIC Sentinel: re-triage will overwrite ${String(triagedCount)} existing verdict(s) ` +
-      'and incur LLM cost again. False positives marked manually (`mark-fp`) and the cost ' +
-      'history rollup are preserved. Continue?',
+    `SYNAPTIC Sentinel: re-triage will re-evaluate ${String(triagedCount)} existing verdict(s) ` +
+      'and incur LLM cost again: colony memory is skipped, so every finding is sent to the ' +
+      'configured triage model. A verdict is replaced only when the new one is obtained — ' +
+      'if a finding fails, it keeps its current verdict. False positives marked manually ' +
+      '(`mark-fp`) and the cost history rollup are preserved. Continue?',
     { modal: true },
     'Re-triage all',
   );

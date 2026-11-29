@@ -260,6 +260,28 @@ export const CostSummarySchema = z.object({
 export type CostSummary = z.infer<typeof CostSummarySchema>;
 
 /**
+ * Datos de la cost card: el `CostSummary` de la CLI + contexto que solo la
+ * extension conoce. `fromEarlierRun` = el triage que acaba de correr no hizo
+ * llamadas al LLM, asi que la ultima sesion con costo es de una corrida
+ * anterior (posiblemente otro provider/modelo).
+ */
+export interface CostCardData extends CostSummary {
+  readonly fromEarlierRun?: boolean;
+}
+
+/**
+ * `true` si la ultima sesion con costo es anterior al inicio del triage que
+ * acaba de correr — es decir, ese triage no registro ninguna llamada al LLM.
+ * Sin `latestSessionAt` (nunca hubo costo) devuelve `false`: la card ya
+ * muestra su estado vacio.
+ */
+export function isCostFromEarlierRun(summary: CostSummary, triageStartedAtMs: number): boolean {
+  if (summary.latestSessionAt === undefined) return false;
+  const latest = Date.parse(summary.latestSessionAt);
+  return Number.isFinite(latest) && latest < triageStartedAtMs;
+}
+
+/**
  * Parsea el JSON emitido por `synaptic-sentinel cost-history --json`.
  *
  * Devuelve `null` defensivamente si el shape no coincide: la extension

@@ -218,10 +218,11 @@ export interface RunCliTriageOptions {
   readonly limit?: number;
   /**
    * Si `true` (DG-107 A), pasa `--re-triage` al child process: la CLI
-   * borra todos los triage verdicts + context + remediation del scan
-   * actual ANTES de triar. Resuelve el caso "cambie de provider y
-   * quiero re-evaluar las mismas findings". `fp_known` y
-   * `triage_token_usage` se preservan.
+   * re-evalua tambien los hallazgos ya triados y reemplaza veredicto +
+   * context + remediation de cada uno SOLO cuando obtiene un veredicto
+   * nuevo (si su triage falla conserva el anterior). Resuelve el caso
+   * "cambie de provider y quiero re-evaluar las mismas findings".
+   * `fp_known` y `triage_token_usage` se preservan.
    */
   readonly reTriage?: boolean;
   /**

@@ -1,15 +1,23 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ColonyDb, buildFpKnownPheromone } from '@synaptic-sentinel/core';
 import type { LlmClient } from '@synaptic-sentinel/agents';
-import { runTriageCommand } from '../src/commands/triage.js';
+import {
+  describeNoLlmCalls,
+  describeReTriageOutcome,
+  describeStage4Failures,
+  runTriageCommand,
+  selectStage4Backfill,
+} from '../src/commands/triage.js';
 
 /**
  * LlmClient falso: responde segun el agente que pregunta. El Context Agent
- * pide la "exploitability chain" en su system prompt; el Triage no.
+ * pide la "exploitability chain" en su system prompt y el Remediation Agent
+ * describe el campo "fixedSnippet"; el resto es Triage. (Antes respondia
+ * JSON de triage tambien al Remediation Agent, que fallaba en silencio.)
  */
 function fakeLlm(): LlmClient {
   return {
@@ -17,7 +25,9 @@ function fakeLlm(): LlmClient {
       Promise.resolve(
         request.system.includes('exploitability chain')
           ? '{"summary":"s","entryPoint":"e","sink":"k","exposure":"x"}'
-          : '{"classification":"true_positive","confidence":0.8,"rationale":"motivo de prueba"}',
+          : request.system.includes('"fixedSnippet"')
+            ? '{"summary":"fix","recommendation":"do X"}'
+            : '{"classification":"true_positive","confidence":0.8,"rationale":"motivo de prueba"}',
       ),
   };
 }
@@ -176,6 +186,191 @@ describe('runTriageCommand', () => {
     expect(calls).toBe(0);
   });
 
+  it('--re-triage no usa la colony memory: el modelo configurado re-evalua', async () => {
+    root = join(tmpdir(), `triage-retriage-memory-${randomUUID()}`);
+    const scanId = seedDb(root, ['fp-1']);
+    // Evidencia fuerte (>= umbral 3) de que el patron "SAST:r" es FP.
+    const seeded = openDb(root);
+    seeded.recordLearningBatch(
+      Array.from({ length: 3 }, () => ({ signature: 'SAST:r', classification: 'fp_pattern' })),
+      scanId,
+    );
+    seeded.close();
+    let calls = 0;
+    const countingLlm: LlmClient = {
+      complete: () => {
+        calls += 1;
+        return Promise.resolve(
+          '{"classification":"false_positive","confidence":0.5,"rationale":"r"}',
+        );
+      },
+    };
+
+    // Corrida normal: la memoria pre-clasifica, sin llamada LLM.
+    await runTriageCommand({ path: root, llmClient: countingLlm });
+    expect(calls).toBe(0);
+    let db = openDb(root);
+    expect(db.getTriageVerdicts().map((v) => v.agentId)).toEqual(['colony-learning']);
+    db.close();
+
+    // Re-triage: la memoria NO pre-clasifica, el modelo se consulta.
+    await runTriageCommand({ path: root, llmClient: countingLlm, reTriage: true });
+    expect(calls).toBe(1);
+    db = openDb(root);
+    expect(db.getTriageVerdicts().map((v) => v.agentId)).toEqual(['triage']);
+    db.close();
+  });
+
+  it('--re-triage conserva el veredicto previo de los hallazgos cuyo triage falla', async () => {
+    root = join(tmpdir(), `triage-retriage-keep-${randomUUID()}`);
+    seedDb(root, ['fp-0', 'fp-1']);
+    // 1ra corrida: ambos TP con context + remediation.
+    await runTriageCommand({ path: root, llmClient: fakeLlm(), noGroup: true });
+    let db = openDb(root);
+    expect(db.getContextExplanations()).toHaveLength(2);
+    expect(db.getRemediationSuggestions()).toHaveLength(2);
+    db.close();
+
+    // Re-triage: hallazgo-0 pasa a FP; el triage de hallazgo-1 falla.
+    const partialLlm: LlmClient = {
+      complete: (request) =>
+        request.user.includes('hallazgo-1')
+          ? Promise.reject(new Error('400 Unsupported parameter'))
+          : Promise.resolve('{"classification":"false_positive","confidence":0.7,"rationale":"r"}'),
+    };
+    const logs: string[] = [];
+    const spyLog = vi.spyOn(console, 'log').mockImplementation((msg: unknown) => {
+      logs.push(String(msg));
+    });
+    const spyErr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await runTriageCommand({ path: root, llmClient: partialLlm, noGroup: true, reTriage: true });
+    } finally {
+      spyLog.mockRestore();
+      spyErr.mockRestore();
+    }
+
+    db = openDb(root);
+    const byFp = new Map(db.getTriageVerdicts().map((v) => [v.fingerprint, v]));
+    // fp-0: reemplazado (FP nuevo) y su context/remediation previos se fueron.
+    expect(byFp.get('fp-0')?.classification).toBe('false_positive');
+    // fp-1: conserva el TP previo con su context + remediation.
+    expect(byFp.get('fp-1')?.classification).toBe('true_positive');
+    expect(db.getTriageVerdicts()).toHaveLength(2);
+    expect(db.getContextExplanations().map((e) => e.fingerprint)).toEqual(['fp-1']);
+    expect(db.getRemediationSuggestions().map((r) => r.fingerprint)).toEqual(['fp-1']);
+    db.close();
+    expect(logs.some((l) => l.includes('1 finding(s) got a new verdict; 1 kept'))).toBe(true);
+    // El diff solo cubre el hallazgo con veredicto nuevo, identificado por
+    // titulo + ubicacion (no por el prefijo del fingerprint).
+    expect(logs).toContain(
+      'Scan diff vs previous triage: 0 new, 1 re-classified (1 class, 0 confidence, 0 provider), 0 unchanged.',
+    );
+    expect(logs.some((l) => l.startsWith('  · re-classified hallazgo-0 — src/f0.js:1 '))).toBe(
+      true,
+    );
+    expect(logs.some((l) => l.includes('hallazgo-1') && l.includes('re-classified'))).toBe(false);
+  });
+
+  it('--re-triage que falla entero no borra ningun veredicto', async () => {
+    root = join(tmpdir(), `triage-retriage-allfail-${randomUUID()}`);
+    seedDb(root, ['fp-0', 'fp-1']);
+    await runTriageCommand({ path: root, llmClient: fakeLlm(), noGroup: true });
+    const failingLlm: LlmClient = {
+      complete: () => Promise.reject(new Error('400 Unsupported parameter')),
+    };
+    const logs: string[] = [];
+    const spyLog = vi.spyOn(console, 'log').mockImplementation((msg: unknown) => {
+      logs.push(String(msg));
+    });
+    try {
+      await runTriageCommand({ path: root, llmClient: failingLlm, noGroup: true, reTriage: true });
+    } finally {
+      spyLog.mockRestore();
+    }
+    // Sin veredictos nuevos no hay diff (antes repetia el de la corrida previa).
+    expect(logs.some((l) => l.startsWith('Scan diff'))).toBe(false);
+    const db = openDb(root);
+    expect(db.getTriageVerdicts().map((v) => v.classification)).toEqual([
+      'true_positive',
+      'true_positive',
+    ]);
+    expect(db.getContextExplanations()).toHaveLength(2);
+    expect(db.getRemediationSuggestions()).toHaveLength(2);
+    db.close();
+  });
+
+  it('detiene el agente de triage en el 1er error fatal (modelo inexistente)', async () => {
+    root = join(tmpdir(), `triage-breaker-fatal-${randomUUID()}`);
+    seedDb(root, ['fp-0', 'fp-1', 'fp-2', 'fp-3']);
+    let calls = 0;
+    const llm: LlmClient = {
+      complete: () => {
+        calls += 1;
+        return Promise.reject(
+          new Error(
+            '404 The model `gpt-does-not-exist` does not exist or you do not have access to it.',
+          ),
+        );
+      },
+    };
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((msg: unknown) => {
+      logs.push(String(msg));
+    });
+    try {
+      await runTriageCommand({ path: root, llmClient: llm, noGroup: true });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(calls).toBe(1);
+    expect(logs.filter((l) => l.includes('! triage failed for'))).toHaveLength(1);
+    const summary = logs.find((l) => l.startsWith('! triage agent stopped ('));
+    expect(summary).toContain('3 LLM call(s) skipped');
+    expect(summary).toContain('does not exist or you do not have access');
+  });
+
+  it('detiene el agente tras 3 errores identicos seguidos (no fatales)', async () => {
+    root = join(tmpdir(), `triage-breaker-repeat-${randomUUID()}`);
+    seedDb(root, ['fp-0', 'fp-1', 'fp-2', 'fp-3', 'fp-4']);
+    let calls = 0;
+    const llm: LlmClient = {
+      complete: () => {
+        calls += 1;
+        return Promise.reject(new Error('500 Internal server error'));
+      },
+    };
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      await runTriageCommand({ path: root, llmClient: llm, noGroup: true });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(calls).toBe(3);
+  });
+
+  it('cierra con "No LLM calls" solo cuando la corrida no llamo al LLM', async () => {
+    root = join(tmpdir(), `triage-nollm-${randomUUID()}`);
+    seedDb(root, ['fp-1']);
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((msg: unknown) => {
+      logs.push(String(msg));
+    });
+    try {
+      // 1ra corrida: hay llamadas al LLM → tabla de costo, sin la linea.
+      await runTriageCommand({ path: root, llmClient: fakeLlm() });
+      expect(logs.some((l) => l.startsWith('No LLM calls'))).toBe(false);
+      // 2da corrida: todo ya triado y con context + remediation → 0 calls.
+      logs.length = 0;
+      await runTriageCommand({ path: root, llmClient: fakeLlm() });
+      expect(logs).toContain(
+        'No LLM calls in this run (nothing to triage or backfill). Estimated cost: $0.',
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('respeta el --limit', async () => {
     root = join(tmpdir(), `triage-${randomUUID()}`);
     seedDb(root, ['fp-1', 'fp-2', 'fp-3']);
@@ -190,5 +385,238 @@ describe('runTriageCommand', () => {
     root = join(tmpdir(), `triage-${randomUUID()}`);
     mkdirSync(root, { recursive: true });
     expect(await runTriageCommand({ path: root, llmClient: fakeLlm() })).toBe(1);
+  });
+});
+
+/** LlmClient que cuenta las llamadas por agente (por su system prompt). */
+function countingStage4Llm(opts: { failRemediation?: boolean } = {}): {
+  llm: LlmClient;
+  calls: { triage: number; context: number; remediation: number };
+} {
+  const calls = { triage: 0, context: 0, remediation: 0 };
+  const llm: LlmClient = {
+    complete: (request) => {
+      if (request.system.includes('exploitability chain')) {
+        calls.context += 1;
+        return Promise.resolve('{"summary":"s","entryPoint":"e","sink":"k","exposure":"x"}');
+      }
+      if (request.system.includes('"fixedSnippet"')) {
+        calls.remediation += 1;
+        if (opts.failRemediation === true) {
+          return Promise.reject(new Error('404 model not found'));
+        }
+        return Promise.resolve('{"summary":"fix it","recommendation":"do X"}');
+      }
+      calls.triage += 1;
+      return Promise.resolve('{"classification":"true_positive","confidence":0.8,"rationale":"r"}');
+    },
+  };
+  return { llm, calls };
+}
+
+/** Siembra un veredicto TP previo (sin contexto ni remediacion). */
+function seedVerdict(
+  projectRoot: string,
+  scanId: string,
+  fingerprint: string,
+  extra: { groupId?: string; isGroupRepresentative?: boolean } = {},
+): void {
+  const db = openDb(projectRoot);
+  db.insertTriageVerdicts([
+    {
+      id: randomUUID(),
+      scanId,
+      fingerprint,
+      classification: 'true_positive',
+      confidence: 0.9,
+      rationale: 'previous run',
+      agentId: 'triage',
+      ...extra,
+      createdAt: new Date().toISOString(),
+    },
+  ]);
+  db.close();
+}
+
+describe('runTriageCommand — backfill del Stage 4', () => {
+  let root = '';
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('genera contexto + remediacion faltantes de un TP previo SIN re-triarlo', async () => {
+    root = join(tmpdir(), `triage-backfill-${randomUUID()}`);
+    const scanId = seedDb(root, ['fp-tp']);
+    seedVerdict(root, scanId, 'fp-tp');
+    const { llm, calls } = countingStage4Llm();
+
+    expect(await runTriageCommand({ path: root, llmClient: llm })).toBe(0);
+
+    expect(calls).toEqual({ triage: 0, context: 1, remediation: 1 });
+    const db = openDb(root);
+    expect(db.getRemediationSuggestions().map((r) => r.fingerprint)).toEqual(['fp-tp']);
+    expect(db.getContextExplanations().map((e) => e.fingerprint)).toEqual(['fp-tp']);
+    // El veredicto existente no se toca.
+    expect(db.getTriageVerdicts()).toHaveLength(1);
+    db.close();
+  });
+
+  it('solo pide la pieza faltante (contexto presente → solo remediacion)', async () => {
+    root = join(tmpdir(), `triage-backfill-partial-${randomUUID()}`);
+    const scanId = seedDb(root, ['fp-tp']);
+    seedVerdict(root, scanId, 'fp-tp');
+    const db0 = openDb(root);
+    db0.insertContextExplanations([
+      {
+        id: randomUUID(),
+        scanId,
+        fingerprint: 'fp-tp',
+        summary: 's',
+        entryPoint: 'e',
+        sink: 'k',
+        exposure: 'x',
+        agentId: 'context',
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    db0.close();
+    const { llm, calls } = countingStage4Llm();
+
+    await runTriageCommand({ path: root, llmClient: llm });
+
+    expect(calls).toEqual({ triage: 0, context: 0, remediation: 1 });
+  });
+
+  it('no hace backfill de miembros de grupo (heredan del representante)', async () => {
+    root = join(tmpdir(), `triage-backfill-group-${randomUUID()}`);
+    const scanId = seedDb(root, ['fp-member']);
+    seedVerdict(root, scanId, 'fp-member', { groupId: 'g1', isGroupRepresentative: false });
+    const { llm, calls } = countingStage4Llm();
+
+    await runTriageCommand({ path: root, llmClient: llm });
+
+    expect(calls).toEqual({ triage: 0, context: 0, remediation: 0 });
+  });
+
+  it('avisa en un resumen cuando la remediacion falla para todos los TP', async () => {
+    root = join(tmpdir(), `triage-backfill-fail-${randomUUID()}`);
+    const scanId = seedDb(root, ['fp-a', 'fp-b']);
+    seedVerdict(root, scanId, 'fp-a');
+    seedVerdict(root, scanId, 'fp-b');
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((msg: unknown) => {
+      logs.push(String(msg));
+    });
+    const { llm, calls } = countingStage4Llm({ failRemediation: true });
+
+    try {
+      expect(await runTriageCommand({ path: root, llmClient: llm })).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // "404 model not found" es fatal: el agente se detiene en el 1er fallo y
+    // el 2do TP se omite (sin llamada). El resumen muestra la causa real.
+    expect(calls.remediation).toBe(1);
+    expect(logs.some((l) => l.startsWith('  ! remediation agent stopped: the model'))).toBe(true);
+    const summary = logs.find((l) => l.startsWith('! remediation failed for ALL 1/1'));
+    expect(summary).toContain('(+1 skipped after the agent was stopped)');
+    expect(summary).toContain('Provider error: 404 model not found.');
+    const db = openDb(root);
+    expect(db.getRemediationSuggestions()).toHaveLength(0);
+    expect(db.getContextExplanations()).toHaveLength(2);
+    db.close();
+  });
+});
+
+type BackfillFinding = Parameters<typeof selectStage4Backfill>[0][number];
+type BackfillVerdict = Parameters<typeof selectStage4Backfill>[1][number];
+
+describe('selectStage4Backfill', () => {
+  const finding = (fingerprint: string): BackfillFinding =>
+    ({ fingerprint, title: fingerprint }) as unknown as BackfillFinding;
+  const verdict = (
+    fingerprint: string,
+    classification: 'true_positive' | 'false_positive' | 'inconclusive',
+  ): BackfillVerdict => ({
+    id: randomUUID(),
+    scanId: 's',
+    fingerprint,
+    classification,
+    confidence: 0.9,
+    rationale: 'r',
+    agentId: 'triage',
+    createdAt: new Date().toISOString(),
+  });
+
+  it('el veredicto mas reciente manda (TP luego FP → no es candidato)', () => {
+    const out = selectStage4Backfill(
+      [finding('fp-1')],
+      [verdict('fp-1', 'true_positive'), verdict('fp-1', 'false_positive')],
+      new Set(),
+      new Set(),
+      new Set(),
+    );
+    expect(out).toEqual([]);
+  });
+
+  it('excluye FP conocidos / triados en esta corrida y marca solo lo faltante', () => {
+    const out = selectStage4Backfill(
+      [finding('fp-1'), finding('fp-2'), finding('fp-3')],
+      [
+        verdict('fp-1', 'true_positive'),
+        verdict('fp-2', 'true_positive'),
+        verdict('fp-3', 'true_positive'),
+      ],
+      new Set(['fp-1']),
+      new Set(),
+      new Set(['fp-3']),
+    );
+    expect(out.map((c) => [c.finding.fingerprint, c.needsContext, c.needsRemediation])).toEqual([
+      ['fp-1', false, true],
+      ['fp-2', true, true],
+    ]);
+  });
+});
+
+describe('describeReTriageOutcome', () => {
+  it('distingue entre sin fallos y hallazgos que conservaron el veredicto previo', () => {
+    expect(describeReTriageOutcome(96, 0)).toBe(
+      'Re-triage outcome: 96 finding(s) got a new verdict; none kept a previous verdict due to a failure.',
+    );
+    expect(describeReTriageOutcome(0, 81)).toContain(
+      '0 finding(s) got a new verdict; 81 kept their previous verdict because their triage failed',
+    );
+  });
+});
+
+describe('describeNoLlmCalls', () => {
+  it('menciona la colony memory solo cuando pre-clasifico algo', () => {
+    expect(describeNoLlmCalls(0)).toBe(
+      'No LLM calls in this run (nothing to triage or backfill). Estimated cost: $0.',
+    );
+    expect(describeNoLlmCalls(3)).toBe(
+      'No LLM calls in this run (3 finding(s) pre-classified from colony memory; ' +
+        'nothing else to triage or backfill). Estimated cost: $0.',
+    );
+  });
+});
+
+describe('describeStage4Failures', () => {
+  it('sin fallos → undefined; todos fallan → "ALL" + provider', () => {
+    expect(
+      describeStage4Failures('remediation', { attempts: 3, failures: 0 }, 'x/y'),
+    ).toBeUndefined();
+    const msg = describeStage4Failures(
+      'remediation',
+      { attempts: 3, failures: 3 },
+      'anthropic/deepseek-v4-pro',
+    );
+    expect(msg).toContain('ALL 3/3');
+    expect(msg).toContain('anthropic/deepseek-v4-pro');
+    expect(describeStage4Failures('context', { attempts: 3, failures: 1 }, 'p')).toContain(
+      'failed for 1/3',
+    );
   });
 });

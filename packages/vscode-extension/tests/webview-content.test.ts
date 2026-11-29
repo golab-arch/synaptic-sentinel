@@ -11,7 +11,12 @@ import {
   renderTomoWebviewHtml,
   triageStateOf,
 } from '../src/webview-content.js';
-import { parseCostSummary, type CostSummary, type ExtensionFinding } from '../src/tomo.js';
+import {
+  isCostFromEarlierRun,
+  parseCostSummary,
+  type CostSummary,
+  type ExtensionFinding,
+} from '../src/tomo.js';
 
 /** Construye un ExtensionFinding valido de base. */
 function makeFinding(overrides: Partial<ExtensionFinding> = {}): ExtensionFinding {
@@ -469,6 +474,29 @@ describe('renderTomoWebviewHtml', () => {
     expect(html).toContain('Total: 25 calls');
   });
 
+  it('avisa que la cost card es de una corrida anterior solo con fromEarlierRun', () => {
+    const summary: CostSummary = {
+      limit: 1,
+      rows: [
+        {
+          providerLabel: 'deepseek/deepseek-v4-pro',
+          agentId: 'triage',
+          calls: 49,
+          inputTokens: 35897,
+          outputTokens: 20749,
+          estimatedCostUsd: 0.032,
+          avgLatencyMs: 9719,
+        },
+      ],
+      totals: { calls: 49, inputTokens: 35897, outputTokens: 20749, estimatedCostUsd: 0.032 },
+      latestSessionAt: '2026-11-28T03:58:11.250Z',
+    };
+    const notice = 'The last triage made no LLM calls';
+    expect(renderCostCard({ ...summary, fromEarlierRun: true })).toContain(notice);
+    expect(renderCostCard({ ...summary, fromEarlierRun: false })).not.toContain(notice);
+    expect(renderCostCard(summary)).not.toContain(notice);
+  });
+
   it('NO emite la cost card cuando costSummary es null o undefined (DG-099 A)', () => {
     // Las clases .cost-card viven en el <style>; verificamos el TEXTO de la card.
     const htmlNull = renderTomoWebviewHtml([makeFinding()], opts, null);
@@ -643,6 +671,31 @@ describe('formatLastSessionAt — DG-107 A', () => {
   it('NO usa Date() / timezone conversion (pure regex extract)', () => {
     // 14:32 UTC debe quedar 14:32 sin importar la TZ del runtime de tests.
     expect(formatLastSessionAt('2026-05-26T14:32:00.000Z')).toBe('2026-05-26 14:32');
+  });
+});
+
+describe('isCostFromEarlierRun', () => {
+  const base: CostSummary = {
+    limit: 1,
+    rows: [],
+    totals: { calls: 0, inputTokens: 0, outputTokens: 0, estimatedCostUsd: 0 },
+  };
+  const started = Date.parse('2026-11-29T12:10:00.000Z');
+
+  it('true si la ultima sesion con costo es anterior al inicio del triage', () => {
+    expect(
+      isCostFromEarlierRun({ ...base, latestSessionAt: '2026-11-28T03:58:11.250Z' }, started),
+    ).toBe(true);
+  });
+
+  it('false si el triage registro llamadas (sesion posterior al inicio)', () => {
+    expect(
+      isCostFromEarlierRun({ ...base, latestSessionAt: '2026-11-29T12:10:30.000Z' }, started),
+    ).toBe(false);
+  });
+
+  it('false si nunca hubo costo (sin latestSessionAt)', () => {
+    expect(isCostFromEarlierRun(base, started)).toBe(false);
   });
 });
 

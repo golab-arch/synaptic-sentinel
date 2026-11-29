@@ -65,11 +65,15 @@ Options:
   --fingerprint <fp>     Fingerprint of the finding to mark (mark-fp command)
   --reason <text>        Reason for the dismissal (mark-fp command)
   --limit <n>            Cap of findings to triage (triage command; default 25)
-  --re-triage            Clear triage verdicts + context + remediation for the
-                         latest scan BEFORE triaging (triage command). Use this
-                         after changing the configured provider in
-                         .sentinel/agents.yaml to re-evaluate the same findings.
-  --no-group             DG-131 A Sub-A2: disable cross-finding correlation
+  --re-triage            Re-evaluate the already-triaged findings of the latest
+                         scan too (triage command). Use this after changing the
+                         configured provider in .sentinel/agents.yaml. Colony
+                         memory pre-classification is skipped, so every finding
+                         is sent to the configured triage model. A previous
+                         verdict (with its context and remediation) is replaced
+                         only when a new verdict is obtained; a finding whose
+                         triage fails keeps it.
+  --no-group            DG-131 A Sub-A2: disable cross-finding correlation
                          grouping (R20). Each finding gets its own LLM call
                          instead of sharing a group representative. Escape
                          hatch for when you want per-finding autonomy over

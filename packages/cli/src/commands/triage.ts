@@ -42,6 +42,12 @@ import {
 } from '@synaptic-sentinel/agents';
 import { renderBanner, renderTriageTag } from '@synaptic-sentinel/reporters';
 import { shouldUseColor } from './scan.js';
+import {
+  AgentCircuitBreaker,
+  describeTriageStop,
+  stripTrailingPeriod,
+  type BreakerAgentId,
+} from './agent-breaker.js';
 import type { AgentProviderOverrides } from './agent-provider-flag.js';
 
 /** Tope por defecto de hallazgos a triar (proteccion de costo/tokens). */
@@ -61,13 +67,14 @@ export interface TriageCommandOptions {
   /** Tope de hallazgos a triar en esta corrida. Por defecto 25. */
   readonly limit?: number;
   /**
-   * Si `true` (DG-107 A), antes de triar borra todos los `triage_verdicts`,
-   * `context_explanations` y `remediation_suggestions` para los
-   * fingerprints del scan actual. Resuelve el caso de uso "cambie de
-   * provider y quiero re-evaluar las mismas findings" — sin esto el flow
-   * normal salta lo ya triado y el cambio de provider es invisible. NO
-   * toca `fp_known` (FPs manuales preservados) ni `triage_token_usage`
-   * (historia de costo del rollup preservada).
+   * Si `true` (DG-107 A), los hallazgos ya triados del scan actual vuelven
+   * a pasar por el modelo configurado (sin colony memory). El veredicto,
+   * contexto y remediacion previos de cada hallazgo se reemplazan SOLO
+   * cuando obtiene un veredicto nuevo; si su triage falla, conserva los
+   * anteriores. Resuelve el caso de uso "cambie de provider y quiero
+   * re-evaluar las mismas findings" — sin esto el flow normal salta lo ya
+   * triado y el cambio de provider es invisible. NO toca `fp_known` (FPs
+   * manuales preservados) ni `triage_token_usage` (historia de costo).
    */
   readonly reTriage?: boolean;
   /**
@@ -103,6 +110,101 @@ export interface TriageCommandOptions {
   readonly failOnNewTpMedium?: number;
   /** Desactiva el color ANSI (tambien lo desactivan `NO_COLOR` y un stdout no-TTY). */
   readonly noColor?: boolean;
+}
+
+/** Un true positive al que le faltan piezas del Stage 4 (backfill). */
+export interface Stage4BackfillCandidate {
+  readonly finding: Finding;
+  readonly needsContext: boolean;
+  readonly needsRemediation: boolean;
+}
+
+/**
+ * Elige los true positives del scan actual a los que les falta la
+ * explicacion de contexto y/o la sugerencia de remediacion — tipicamente
+ * porque el Context / Remediation Agent fallo en una corrida anterior
+ * (provider/model invalido: observado en SYNAPTIC_SAAS, 532 llamadas
+ * `anthropic/deepseek-v4-*` con 0 output tokens). Sin esto, como el triage
+ * salta lo ya triado, esos TP quedaban sin remediacion para siempre salvo
+ * un Re-triage all completo (costoso).
+ *
+ * Reglas (pura, testeable sin DB):
+ *   - el veredicto VIGENTE (el mas reciente por fingerprint) es
+ *     `true_positive`;
+ *   - NO es miembro no-representante de un grupo (R20): los members heredan
+ *     el veredicto del representante y nunca tuvieron Stage 4 propio — hacer
+ *     backfill por member desharia el ahorro de tokens del agrupamiento;
+ *   - NO es FP conocido ni se esta triando en esta misma corrida (esos
+ *     pasan por el Stage 4 normal del loop principal).
+ */
+export function selectStage4Backfill(
+  findings: readonly Finding[],
+  verdicts: readonly TriageVerdictRecord[],
+  contextFingerprints: ReadonlySet<string>,
+  remediationFingerprints: ReadonlySet<string>,
+  excludedFingerprints: ReadonlySet<string>,
+): Stage4BackfillCandidate[] {
+  // getTriageVerdicts viene ordenado por created_at: el ultimo gana.
+  const latestVerdict = new Map<string, TriageVerdictRecord>();
+  for (const verdict of verdicts) latestVerdict.set(verdict.fingerprint, verdict);
+  const candidates: Stage4BackfillCandidate[] = [];
+  const seen = new Set<string>();
+  for (const finding of findings) {
+    const fp = finding.fingerprint;
+    if (seen.has(fp) || excludedFingerprints.has(fp)) continue;
+    seen.add(fp);
+    const verdict = latestVerdict.get(fp);
+    if (verdict?.classification !== 'true_positive') continue;
+    if (verdict.isGroupRepresentative === false) continue;
+    const needsContext = !contextFingerprints.has(fp);
+    const needsRemediation = !remediationFingerprints.has(fp);
+    if (needsContext || needsRemediation) {
+      candidates.push({ finding, needsContext, needsRemediation });
+    }
+  }
+  return candidates;
+}
+
+/** Contador de intentos / fallos de un agente del Stage 4 en una corrida. */
+interface Stage4Tally {
+  attempts: number;
+  failures: number;
+  /** Llamadas omitidas porque el agente fue detenido (agent-breaker). */
+  skipped?: number;
+  /** Ultimo error del provider, para mostrar la causa real en el resumen. */
+  lastError?: string;
+}
+
+/**
+ * Linea de aviso cuando un agente del Stage 4 fallo (o `undefined` si no
+ * hubo fallos). Antes cada fallo solo dejaba una linea `! remediation
+ * failed ...` perdida entre cientos; con todas fallando el usuario no veia
+ * que el agente estaba mal configurado.
+ */
+export function describeStage4Failures(
+  agentId: 'context' | 'remediation',
+  tally: Readonly<Stage4Tally>,
+  providerLabel: string,
+): string | undefined {
+  if (tally.failures === 0) return undefined;
+  const scope = tally.failures === tally.attempts ? 'ALL ' : '';
+  const skipped =
+    (tally.skipped ?? 0) > 0
+      ? ` (+${String(tally.skipped)} skipped after the agent was stopped)`
+      : '';
+  // La causa real del provider (antes el aviso culpaba siempre al
+  // provider/model aunque fuera credito agotado o una key rechazada).
+  const cause =
+    tally.lastError !== undefined
+      ? ` Provider error: ${stripTrailingPeriod(tally.lastError)}.`
+      : '';
+  return (
+    `! ${agentId} failed for ${scope}${String(tally.failures)}/${String(tally.attempts)} ` +
+    `true positive(s)${skipped} (provider: ${providerLabel}).${cause} Fix the cause ` +
+    `(model, API key or account — .sentinel/agents.yaml or the "Configure Brain Layer ` +
+    `Providers" panel); the next triage run backfills the missing ${agentId} without ` +
+    `re-triaging.`
+  );
 }
 
 /**
@@ -388,27 +490,31 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
       .filter((pheromone) => pheromone.type === 'finding')
       .map((pheromone) => FindingSchema.parse(pheromone.payload));
 
-    // DG-107 A: re-triage controlado. Borra los verdicts/contexts/
-    // remediations existentes para los fingerprints del scan actual ANTES
-    // de calcular `pending`, para que todos vuelvan a entrar al flow del
-    // triage. NO toca `fp_known` ni `triage_token_usage` (caveats
-    // documentados en el JSDoc de `clearTriageDataForFingerprints`).
-    if (options.reTriage === true) {
-      const fingerprints = findings.map((f) => f.fingerprint);
-      const deleted = db.clearTriageDataForFingerprints(fingerprints);
-      console.log(
-        `Re-triage requested: cleared ${String(deleted)} previous record(s) ` +
-          `across triage_verdicts + context_explanations + remediation_suggestions.`,
-      );
-    }
-
     // Economia de tokens: no se tria lo ya descartado ni lo ya triado.
     const knownFalsePositives = db.getKnownFingerprints('fp_known');
     const alreadyTriaged = db.getTriagedFingerprints();
+    // DG-107 A: re-triage controlado. Los ya triados vuelven a entrar al
+    // flow, pero NO se borra nada por adelantado: el veredicto/contexto/
+    // remediacion previos de cada hallazgo se reemplazan recien al persistir,
+    // y solo para los que obtuvieron veredicto nuevo. Antes se borraba todo
+    // al inicio y una corrida que fallaba entera (provider mal configurado)
+    // dejaba el scan sin un solo veredicto (feedback empirico 2026-11-29).
+    // NO toca `fp_known` ni `triage_token_usage`.
+    const reTriage = options.reTriage === true;
     const pending = findings.filter(
       (finding) =>
-        !knownFalsePositives.has(finding.fingerprint) && !alreadyTriaged.has(finding.fingerprint),
+        !knownFalsePositives.has(finding.fingerprint) &&
+        (reTriage || !alreadyTriaged.has(finding.fingerprint)),
     );
+    if (reTriage) {
+      console.log(
+        `Re-triage requested: ${String(pending.length)} finding(s) are re-evaluated, ` +
+          `already-triaged ones included. A previous verdict (with its context and ` +
+          `remediation) is replaced only when a new verdict is obtained; a finding whose ` +
+          `triage fails keeps it. Colony memory pre-classification is off for this run: ` +
+          `every finding goes to the configured triage model.`,
+      );
+    }
 
     const limit = options.limit ?? DEFAULT_TRIAGE_LIMIT;
     const toTriage = pending.slice(0, limit);
@@ -419,6 +525,28 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
     );
     if (pending.length > toTriage.length) {
       console.log(`  (capped at ${String(limit)}; use --limit to raise it)`);
+    }
+    // Backfill del Stage 4: TP de corridas previas sin contexto/remediacion
+    // (agente fallido). Se calcula ANTES del loop sobre el estado de la DB.
+    // Excluye lo que se tria en esta corrida (con --re-triage, todo lo que
+    // entra bajo el `limit`). Tope: el mismo `limit`.
+    const backfillAll = selectStage4Backfill(
+      findings,
+      db.getTriageVerdicts(),
+      new Set(db.getContextExplanations().map((e) => e.fingerprint)),
+      new Set(db.getRemediationSuggestions().map((r) => r.fingerprint)),
+      new Set([...knownFalsePositives, ...toTriage.map((f) => f.fingerprint)]),
+    );
+    const backfill = backfillAll.slice(0, limit);
+    if (backfillAll.length > 0) {
+      console.log(
+        `Backfill: ${String(backfillAll.length)} true positive(s) from a previous run are ` +
+          `missing context and/or remediation — generating only the missing pieces ` +
+          `(no re-triage).` +
+          (backfillAll.length > backfill.length
+            ? ` Capped at ${String(limit)}; run triage again (or raise --limit) for the rest.`
+            : ''),
+      );
     }
 
     const triageAgent = new TriageAgent();
@@ -461,12 +589,106 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
         createdAt: new Date().toISOString(),
       });
     };
+    // Stage 4 (Context + Remediation) como closures: los usa el loop
+    // principal (TP recien triados) y el backfill (TP de corridas previas
+    // sin contexto / remediacion). Cuentan intentos y fallos por agente
+    // para el aviso agregado del final.
+    const stage4Tally: Record<'context' | 'remediation', Stage4Tally> = {
+      context: { attempts: 0, failures: 0, skipped: 0 },
+      remediation: { attempts: 0, failures: 0, skipped: 0 },
+    };
+    // Corte por agente: un error fatal (cuenta / key / modelo) o el mismo
+    // error 3 veces seguidas detiene al agente en esta corrida.
+    const breaker = new AgentCircuitBreaker();
+    // Registra un fallo de agente: linea por hallazgo + (si corresponde) la
+    // linea de corte. Todo por stdout para que el orden en la terminal de la
+    // extension sea el real (antes stderr/stdout salian intercalados).
+    const reportAgentFailure = (
+      agent: BreakerAgentId,
+      indent: string,
+      title: string,
+      message: string,
+    ): void => {
+      console.log(`${indent}! ${agent} failed for "${title}": ${message}`);
+      const stopLine = breaker.recordFailure(agent, message);
+      if (stopLine !== undefined) console.log(stopLine);
+    };
+    const runContextStage = async (finding: Finding): Promise<void> => {
+      if (breaker.isStopped('context')) {
+        breaker.recordSkip('context');
+        stage4Tally.context.skipped = (stage4Tally.context.skipped ?? 0) + 1;
+        return;
+      }
+      stage4Tally.context.attempts += 1;
+      try {
+        const explanation = await runAgent(contextAgent, finding, clients.context);
+        drainObservation(contextWrapper, 'context', finding.fingerprint);
+        explanations.push({
+          id: randomUUID(),
+          scanId,
+          fingerprint: finding.fingerprint,
+          summary: explanation.summary,
+          entryPoint: explanation.entryPoint,
+          sink: explanation.sink,
+          exposure: explanation.exposure,
+          agentId: contextAgent.id,
+          createdAt: new Date().toISOString(),
+        });
+        console.log(`      context: ${explanation.summary}`);
+        breaker.recordSuccess('context');
+      } catch (err) {
+        // Un fallo de contexto no descarta el veredicto de triage.
+        stage4Tally.context.failures += 1;
+        drainObservation(contextWrapper, 'context', finding.fingerprint);
+        const message = err instanceof Error ? err.message : String(err);
+        stage4Tally.context.lastError = message;
+        reportAgentFailure('context', '      ', finding.title, message);
+      }
+    };
+    const runRemediationStage = async (finding: Finding): Promise<void> => {
+      if (breaker.isStopped('remediation')) {
+        breaker.recordSkip('remediation');
+        stage4Tally.remediation.skipped = (stage4Tally.remediation.skipped ?? 0) + 1;
+        return;
+      }
+      stage4Tally.remediation.attempts += 1;
+      try {
+        const remediation = await runAgent(remediationAgent, finding, clients.remediation);
+        drainObservation(remediationWrapper, 'remediation', finding.fingerprint);
+        remediations.push({
+          id: randomUUID(),
+          scanId,
+          fingerprint: finding.fingerprint,
+          summary: remediation.summary,
+          recommendation: remediation.recommendation,
+          ...(remediation.fixedSnippet !== undefined
+            ? { fixedSnippet: remediation.fixedSnippet }
+            : {}),
+          agentId: remediationAgent.id,
+          createdAt: new Date().toISOString(),
+        });
+        console.log(`      remediation: ${remediation.summary}`);
+        breaker.recordSuccess('remediation');
+      } catch (err) {
+        // Un fallo de remediacion no descarta el veredicto de triage.
+        stage4Tally.remediation.failures += 1;
+        drainObservation(remediationWrapper, 'remediation', finding.fingerprint);
+        const message = err instanceof Error ? err.message : String(err);
+        stage4Tally.remediation.lastError = message;
+        reportAgentFailure('remediation', '      ', finding.title, message);
+      }
+    };
     // Aprendizaje del enjambre: patrones generalizados de los hallazgos
     // clasificados, para alimentar `learning_records` (v0.4 §3.5).
     const learningEntries: { signature: string; classification: LearningClassification }[] = [];
     // Lado lectura: la memoria del enjambre pre-clasifica patrones conocidos
     // sin gastar una llamada LLM (economia de tokens, v0.4 §187).
-    const learningRecords = db.getLearningRecords();
+    // Re-triage explicito = "que el modelo configurado RE-EVALUE" (tipicamente
+    // tras cambiar de provider). La colony memory no pre-clasifica en esa
+    // corrida; si sigue aprendiendo de los veredictos nuevos (learningEntries).
+    // Sin esto, re-triage con un modelo nuevo devolvia el veredicto memorizado
+    // sin consultarlo (feedback empirico 2026-11-29).
+    const learningRecords = reTriage ? [] : db.getLearningRecords();
     let learnedCount = 0;
     // DG-131 A Sub-A2 (Cycle 117 FASE III R20): split toTriage en
     // groups (≥ MIN_GROUP_SIZE members con misma ruleId+package) + solitary.
@@ -516,8 +738,15 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
           };
           learnedCount += 1;
         } else {
+          if (breaker.isStopped('triage')) {
+            // Agente detenido: se omite la llamada; el hallazgo queda como
+            // estaba (sin veredicto, o con el previo en --re-triage).
+            breaker.recordSkip('triage');
+            continue;
+          }
           verdict = await runAgent(triageAgent, finding, clients.triage);
           drainObservation(triageWrapper, 'triage', finding.fingerprint);
+          breaker.recordSuccess('triage');
         }
         const groupOfThisFinding = fingerprintToGroup.get(finding.fingerprint);
         verdicts.push({
@@ -548,52 +777,11 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
             learningEntries.push({ signature, classification: learning });
           }
         }
-        // Stage 4 — Context: solo sobre los verdaderos positivos (v0.4 §3.6).
+        // Stage 4 — Context + Remediation: solo sobre los verdaderos
+        // positivos (v0.4 §3.6).
         if (verdict.classification === 'true_positive') {
-          try {
-            const explanation = await runAgent(contextAgent, finding, clients.context);
-            drainObservation(contextWrapper, 'context', finding.fingerprint);
-            explanations.push({
-              id: randomUUID(),
-              scanId,
-              fingerprint: finding.fingerprint,
-              summary: explanation.summary,
-              entryPoint: explanation.entryPoint,
-              sink: explanation.sink,
-              exposure: explanation.exposure,
-              agentId: contextAgent.id,
-              createdAt: new Date().toISOString(),
-            });
-            console.log(`      context: ${explanation.summary}`);
-          } catch (err) {
-            // Un fallo de contexto no descarta el veredicto de triage.
-            drainObservation(contextWrapper, 'context', finding.fingerprint);
-            const message = err instanceof Error ? err.message : String(err);
-            console.error(`      ! context failed for "${finding.title}": ${message}`);
-          }
-          // Stage 4 — Remediation: como corregir el verdadero positivo.
-          try {
-            const remediation = await runAgent(remediationAgent, finding, clients.remediation);
-            drainObservation(remediationWrapper, 'remediation', finding.fingerprint);
-            remediations.push({
-              id: randomUUID(),
-              scanId,
-              fingerprint: finding.fingerprint,
-              summary: remediation.summary,
-              recommendation: remediation.recommendation,
-              ...(remediation.fixedSnippet !== undefined
-                ? { fixedSnippet: remediation.fixedSnippet }
-                : {}),
-              agentId: remediationAgent.id,
-              createdAt: new Date().toISOString(),
-            });
-            console.log(`      remediation: ${remediation.summary}`);
-          } catch (err) {
-            // Un fallo de remediacion no descarta el veredicto de triage.
-            drainObservation(remediationWrapper, 'remediation', finding.fingerprint);
-            const message = err instanceof Error ? err.message : String(err);
-            console.error(`      ! remediation failed for "${finding.title}": ${message}`);
-          }
+          await runContextStage(finding);
+          await runRemediationStage(finding);
         }
       } catch (err) {
         // DG-125 A (Cycle 112 FASE I): EmptyResponseError (provider devolvió
@@ -631,7 +819,7 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
               : {}),
             createdAt: new Date().toISOString(),
           });
-          console.error(
+          console.log(
             `  ${renderTriageTag('inconclusive', color)}  ${finding.title} ` +
               `— ${finding.location.path}:${String(finding.location.startLine)} ` +
               `(EmptyResponseError from ${err.providerLabel}; DG-125 A graceful degradation)`,
@@ -670,7 +858,7 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
               : {}),
             createdAt: new Date().toISOString(),
           });
-          console.error(
+          console.log(
             `  ${renderTriageTag('inconclusive', color)}  ${finding.title} ` +
               `— ${finding.location.path}:${String(finding.location.startLine)} ` +
               `(JsonParseError; DG-125.0.1 graceful degradation)`,
@@ -680,7 +868,7 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
         // Otros errores (network, quota, schema drift): comportamiento
         // legacy — degraded > failed (v0.4 §3.7).
         const message = err instanceof Error ? err.message : String(err);
-        console.error(`  ! triage failed for "${finding.title}": ${message}`);
+        reportAgentFailure('triage', '  ', finding.title, message);
       }
     }
 
@@ -720,6 +908,34 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
       }
     }
 
+    // Backfill del Stage 4: solo las piezas faltantes, sin re-triar ni tocar
+    // el veredicto existente.
+    for (const candidate of backfill) {
+      const { finding } = candidate;
+      const missing = [
+        candidate.needsContext ? 'context' : undefined,
+        candidate.needsRemediation ? 'remediation' : undefined,
+      ].filter((m): m is string => m !== undefined);
+      // Si los agentes que faltan ya fueron detenidos, las stages solo cuentan
+      // la omision: no se imprime una linea de backfill por hallazgo.
+      const anyAgentActive =
+        (candidate.needsContext && !breaker.isStopped('context')) ||
+        (candidate.needsRemediation && !breaker.isStopped('remediation'));
+      if (anyAgentActive) {
+        console.log(
+          `  ↻ backfill  ${finding.title} — ${finding.location.path}:` +
+            `${String(finding.location.startLine)} (missing ${missing.join(' + ')})`,
+        );
+      }
+      if (candidate.needsContext) await runContextStage(finding);
+      if (candidate.needsRemediation) await runRemediationStage(finding);
+    }
+
+    // --re-triage: el reemplazo es por hallazgo y SOLO para los que obtuvieron
+    // veredicto nuevo — se borra su veredicto/contexto/remediacion previos
+    // justo antes de insertar los nuevos. Los que fallaron conservan los suyos.
+    const newVerdictFingerprints = new Set(verdicts.map((v) => v.fingerprint));
+    if (reTriage) db.clearTriageDataForFingerprints([...newVerdictFingerprints]);
     db.insertTriageVerdicts(verdicts);
     // DG-130 A (Cycle 116 FASE III Sub-A2): historia append-only cross-scan.
     // Cada re-triage añade nuevos registros SIN borrar los previos → habilita
@@ -743,6 +959,30 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
         `patterns learned: ${String(learningEntries.length)}; ` +
         `pre-classified from memory: ${String(learnedCount)}.`,
     );
+    if (reTriage) {
+      const keptPrevious = toTriage.filter(
+        (f) => alreadyTriaged.has(f.fingerprint) && !newVerdictFingerprints.has(f.fingerprint),
+      ).length;
+      console.log(describeReTriageOutcome(newVerdictFingerprints.size, keptPrevious));
+    }
+    // Resumen del agente de triage si fue detenido (causa real del provider).
+    const triageStopSummary = describeTriageStop(
+      breaker.stopState('triage'),
+      breaker.skipped('triage'),
+      providerLabels['triage'],
+    );
+    if (triageStopSummary !== undefined) console.log(triageStopSummary);
+    // Aviso agregado por agente del Stage 4 (antes solo habia lineas sueltas
+    // por finding, invisibles cuando fallaban todas). Por stdout, como el
+    // resto de la corrida, para conservar el orden en la terminal.
+    for (const agentId of ['context', 'remediation'] as const) {
+      const warning = describeStage4Failures(
+        agentId,
+        stage4Tally[agentId],
+        providerLabels[agentId],
+      );
+      if (warning !== undefined) console.log(warning);
+    }
     // DG-130 A (Cycle 116 FASE III Sub-A2): diff-aware line post-triage.
     // Compara los veredictos ACTUALES de los findings triaged en ESTA corrida
     // contra sus veredictos previos en verdict_history. Solo cuenta findings
@@ -753,8 +993,15 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
     // "Confidence changed significantly" contaban como "unchanged" en el
     // diff summary a pesar del banner. Ahora se cuentan como
     // reclassified.confidence-delta.
-    if (toTriage.length > 0) {
-      const triagedFingerprints = toTriage.map((f) => f.fingerprint);
+    // Solo los hallazgos que obtuvieron veredicto NUEVO en esta corrida: un
+    // hallazgo cuyo triage fallo conserva su veredicto previo, y compararlo
+    // repetia el diff de la corrida anterior como si fuera de esta
+    // (feedback empirico 2026-11-29). Sin veredictos nuevos no hay diff.
+    const triagedFingerprints = toTriage
+      .map((f) => f.fingerprint)
+      .filter((fp) => newVerdictFingerprints.has(fp));
+    if (triagedFingerprints.length > 0) {
+      const findingByFingerprint = new Map(findings.map((f) => [f.fingerprint, f]));
       const diff = db.getVerdictDiffAgainstPrevious(triagedFingerprints);
       const rClass = diff.reclassified.filter((r) => r.reason === 'class-changed').length;
       const rProvider = diff.reclassified.filter((r) => r.reason === 'provider-changed').length;
@@ -772,7 +1019,14 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
             : rc.reason === 'provider-changed'
               ? `${rc.fromProvider} → ${rc.toProvider}`
               : `Δ ${rc.confidenceDelta.toFixed(2)} (${rc.fromConfidence.toFixed(2)} → ${rc.toConfidence.toFixed(2)})`;
-        console.log(`  · re-classified ${rc.fingerprint.slice(0, 12)} [${rc.reason}]: ${detail}`);
+        // Titulo + ubicacion: los primeros 12 chars del fingerprint empiezan
+        // por la ruta ("package-lock") y no identificaban el hallazgo.
+        const rcFinding = findingByFingerprint.get(rc.fingerprint);
+        const label =
+          rcFinding !== undefined
+            ? `${rcFinding.title} — ${rcFinding.location.path}:${String(rcFinding.location.startLine)}`
+            : rc.fingerprint;
+        console.log(`  · re-classified ${label} [${rc.reason}]: ${detail}`);
       }
       // DG-132 A Sub-A2: per-severity CI gate check post-triage.
       // Count NEW-TP + reclassified-to-TP by severity, exit 1 if threshold.
@@ -788,11 +1042,43 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
     // distingue ahora entre tokens reales del provider y la proxy chars/4.
     if (tokenUsages.length > 0) {
       renderCostSummary(tokenUsages, usageSourcesSeen);
+    } else {
+      // Sin esta linea la corrida terminaba en el "Scan diff" sin tabla de
+      // costo y parecia colgada (feedback empirico 2026-11-29).
+      console.log(describeNoLlmCalls(learnedCount));
     }
     return 0;
   } finally {
     db.close();
   }
+}
+
+/**
+ * Resumen de un `--re-triage`: cuantos hallazgos obtuvieron veredicto nuevo
+ * y cuantos conservaron el anterior porque su triage fallo. Funcion pura.
+ */
+export function describeReTriageOutcome(newVerdicts: number, keptPrevious: number): string {
+  const kept =
+    keptPrevious > 0
+      ? `${String(keptPrevious)} kept their previous verdict because their triage failed ` +
+        `(run Re-triage again once the provider issue is fixed).`
+      : 'none kept a previous verdict due to a failure.';
+  return `Re-triage outcome: ${String(newVerdicts)} finding(s) got a new verdict; ${kept}`;
+}
+
+/**
+ * Linea de cierre cuando la corrida no hizo ninguna llamada al LLM (todo
+ * pre-clasificado por la colony memory, o nada que triar ni rellenar).
+ * Las llamadas fallidas SI quedan registradas en `tokenUsages` (con costo
+ * 0), asi que "no LLM calls" es literal. Funcion pura para testear.
+ */
+export function describeNoLlmCalls(preClassifiedFromMemory: number): string {
+  const reason =
+    preClassifiedFromMemory > 0
+      ? `${String(preClassifiedFromMemory)} finding(s) pre-classified from colony memory; ` +
+        `nothing else to triage or backfill`
+      : 'nothing to triage or backfill';
+  return `No LLM calls in this run (${reason}). Estimated cost: $0.`;
 }
 
 /**
