@@ -481,3 +481,69 @@ describe('Coordinator (DG-117 A — exclude paths ruidosos)', () => {
     db.close();
   });
 });
+
+describe('Coordinator — v0.3.24 A1 (evidencia de uso SCA)', () => {
+  it('adjunta sca.usage a un hallazgo SCA y lo persiste en el payload', async () => {
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const root = mkdtempSync(join(tmpdir(), 'coord-sca-'));
+    try {
+      writeFileSync(join(root, 'package-lock.json'), '{}');
+      mkdirSync(join(root, 'src', 'routes'), { recursive: true });
+      writeFileSync(
+        join(root, 'src', 'routes', 'chat.ts'),
+        "import Fastify from 'fastify';\nexport const app = Fastify();\n",
+      );
+      writeFileSync(join(root, 'src', 'util.ts'), 'export const x = 1;\n');
+      const scaScout: ScoutAgent = {
+        id: 'trivy',
+        displayName: 'trivy',
+        category: 'SCA',
+        isAvailable: (): Promise<boolean> => Promise.resolve(true),
+        scan: (request: ScanRequest): Promise<ScoutResult> => {
+          const now = new Date().toISOString();
+          const finding = {
+            ...makeFinding(request.scanId, 'trivy', 'package-lock.json:fastify:CVE-1'),
+            category: 'SCA',
+            ruleId: 'CVE-1',
+            location: { path: 'package-lock.json', startLine: 1 },
+            sca: {
+              packageName: 'fastify',
+              installedVersion: '5.8.2',
+              fixVersions: ['5.8.3'],
+              packageManager: 'npm',
+              dependencyContext: {
+                directness: 'direct',
+                pinnedBy: [],
+                hasSiblingFixedCopy: false,
+                introducedBy: [],
+              },
+            },
+          };
+          return Promise.resolve({
+            scoutId: 'trivy',
+            scanId: request.scanId,
+            findings: [finding] as unknown as ScoutResult['findings'],
+            status: 'ok',
+            startedAt: now,
+            finishedAt: now,
+          });
+        },
+      };
+      const db = ColonyDb.open(':memory:');
+      const outcome = await new Coordinator(db, [scaScout]).runScan({
+        rootPath: root,
+        mode: 'full',
+      });
+      const payload = db.getPheromonesByScan(outcome.scanId)[0]?.payload as {
+        sca?: { usage?: { importerCount: number; importers: { path: string }[] } };
+      };
+      expect(payload.sca?.usage?.importerCount).toBe(1);
+      expect(payload.sca?.usage?.importers.map((f) => f.path)).toEqual(['src/routes/chat.ts']);
+      db.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

@@ -280,6 +280,34 @@ describe('renderTomoWebviewHtml', () => {
     expect(html).toContain('LLM confidence: 50%');
   });
 
+  it('v0.3.24 A4: un SCA inconcluso muestra "affected · reachability not established" y la evidencia, sin confianza', () => {
+    const html = renderTomoWebviewHtml(
+      [
+        makeFinding({
+          category: 'SCA',
+          triage: { classification: 'inconclusive', confidence: 0.97, rationale: 'sca-r' },
+          scaReachability: {
+            status: 'not_established',
+            evidence: 'Direct dependency, loaded at runtime by 2 file(s) (e.g. src/api/server.ts).',
+          },
+        }),
+        makeFinding({
+          fingerprint: 'fp-2',
+          triage: { classification: 'inconclusive', confidence: 0.5, rationale: 'sast-r' },
+        }),
+      ],
+      opts,
+    );
+    expect(html).toContain('affected · reachability not established — sca-r');
+    expect(html).toContain(
+      '<span class="sca-evidence">Evidence: Direct dependency, loaded at runtime by 2 file(s)',
+    );
+    expect(html).not.toContain('LLM confidence: 97%');
+    // El SAST inconcluso no cambia.
+    expect(html).toContain('inconclusive — sast-r');
+    expect(html).toContain('LLM confidence: 50%');
+  });
+
   it('state badge para untriaged es "NEW" sin porcentaje (DG-097 A)', () => {
     const html = renderTomoWebviewHtml([makeFinding()], opts);
     expect(html).toContain('>NEW<');
@@ -1230,6 +1258,81 @@ describe('renderTomoWebviewHtml — DG-130 A Sub-A2 (verdict history + diff)', (
     const prevListEnd = html.indexOf('</ul>', prevListStart);
     const prevListSection = html.slice(prevListStart, prevListEnd);
     expect(prevListSection).not.toContain('ACTUAL DEBE ESTAR');
+  });
+
+  describe('v0.3.24 A4.1: SCA inconcluso sin confianza en el historial', () => {
+    const verdict = (
+      classification: 'true_positive' | 'false_positive' | 'inconclusive',
+      confidence: number,
+      rationale: string,
+      createdAt: string,
+    ) => ({ classification, confidence, rationale, providerLabel: 'openai/gpt-x', createdAt });
+
+    const scaInc = {
+      category: 'SCA',
+      triage: { classification: 'inconclusive' as const, confidence: 0.98, rationale: 'r' },
+      scaReachability: { status: 'not_established' as const, evidence: 'Direct dependency.' },
+    };
+
+    function prevList(html: string): string {
+      const start = html.indexOf('<ul class="prev-list">');
+      return html.slice(start, html.indexOf('</ul>', start));
+    }
+
+    it('Previously omite el porcentaje de los SCA inconclusos y conserva el de FP', () => {
+      const finding = makeFinding({
+        ...scaInc,
+        previouslyVerdicts: [
+          verdict('inconclusive', 0.98, 'actual', '2026-12-01T12:00:00.000Z'),
+          verdict('inconclusive', 0.7, 'previo', '2026-11-30T12:00:00.000Z'),
+          verdict('false_positive', 0.8, 'mas viejo', '2026-11-29T12:00:00.000Z'),
+        ],
+      });
+      const list = prevList(renderTomoWebviewHtml([finding], opts));
+      expect(list).toContain('<span class="prev-classification">inconclusive</span>');
+      expect(list).not.toContain('70%');
+      expect(list).toContain('<span class="prev-classification">false positive 80%</span>');
+    });
+
+    it('no emite banner entre dos SCA inconclusos aunque la confianza cambie mucho', () => {
+      const finding = makeFinding({
+        ...scaInc,
+        previouslyVerdicts: [
+          verdict('inconclusive', 0.98, 'actual', '2026-12-01T12:00:00.000Z'),
+          verdict('inconclusive', 0.7, 'previo', '2026-11-30T12:00:00.000Z'),
+        ],
+      });
+      const html = renderTomoWebviewHtml([finding], opts);
+      expect(html).not.toContain('class="verdict-changed-banner"');
+    });
+
+    it('si la clasificación cambió, emite banner sin porcentaje del lado inconcluso', () => {
+      const finding = makeFinding({
+        ...scaInc,
+        previouslyVerdicts: [
+          verdict('inconclusive', 0.98, 'actual', '2026-12-01T12:00:00.000Z'),
+          verdict('false_positive', 0.8, 'previo', '2026-11-30T12:00:00.000Z'),
+        ],
+      });
+      const html = renderTomoWebviewHtml([finding], opts);
+      expect(html).toContain(
+        'Verdict changed since last scan: false positive 80% → inconclusive</div>',
+      );
+      expect(html).not.toContain('98%');
+    });
+
+    it('SAST inconcluso conserva porcentaje y banner por confianza', () => {
+      const finding = makeFinding({
+        triage: { classification: 'inconclusive', confidence: 0.98, rationale: 'r' },
+        previouslyVerdicts: [
+          verdict('inconclusive', 0.98, 'actual', '2026-12-01T12:00:00.000Z'),
+          verdict('inconclusive', 0.7, 'previo', '2026-11-30T12:00:00.000Z'),
+        ],
+      });
+      const html = renderTomoWebviewHtml([finding], opts);
+      expect(html).toContain('Confidence changed significantly');
+      expect(prevList(html)).toContain('inconclusive 70%');
+    });
   });
 
   it('summary card emite scan-diff line cuando scanDiff.reclassifiedCount > 0', () => {

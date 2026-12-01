@@ -12,6 +12,7 @@ import {
   detectTaintPatternsInBody,
   extractIdentifiersFromSnippet,
   inferTrustBoundary,
+  isTypeOnlyImportText,
   resolveCrossFileSignatures,
 } from '../../src/coordinator/interaction-graph.js';
 
@@ -195,6 +196,34 @@ describe('buildInteractionGraph — TypeScript fixtures', () => {
     const sorted = [...bare].sort();
     expect(bare).toEqual(sorted);
     expect(new Set(bare).size).toBe(bare.length);
+  });
+
+  it('v0.3.24 A2 — typeOnlyBareImports: solo los specifiers importados unicamente como tipos', async () => {
+    writeFileSync(
+      join(workspace, 'routes.ts'),
+      [
+        "import type { FastifyInstance } from 'fastify';",
+        "import { type Firestore } from 'firebase-admin/firestore';",
+        "import { initializeApp, type App } from 'firebase-admin/app';",
+        "import Fastify2, { type X } from 'other';",
+        "import type { A } from 'zod';",
+        "import { z } from 'zod';",
+        "const legacy = require('legacy-lib');",
+        'export const r = (app: FastifyInstance) => [initializeApp, Fastify2, z, legacy, app];',
+      ].join('\n') + '\n',
+    );
+    const graph = await buildInteractionGraph(workspace);
+    const fc = graph.get('routes.ts')?.fileContext;
+    expect(fc?.bareImports).toEqual([
+      'fastify',
+      'firebase-admin/app',
+      'firebase-admin/firestore',
+      'legacy-lib',
+      'other',
+      'zod',
+    ]);
+    // zod tiene un import de valor ademas del type-only → no es type-only.
+    expect(fc?.typeOnlyBareImports).toEqual(['fastify', 'firebase-admin/firestore']);
   });
 
   it('DG-126 A R1 — bareImports vacío cuando el archivo solo tiene relative imports', async () => {
@@ -926,5 +955,25 @@ describe('DG-129 A — buildInteractionGraph populates trustBoundary', () => {
     const node = graph.get('utility.ts');
     expect(node).toBeDefined();
     expect(node!.fileContext.trustBoundary).toBeUndefined();
+  });
+});
+
+describe('isTypeOnlyImportText — v0.3.24 A2', () => {
+  it('detecta imports solo de tipos', () => {
+    expect(isTypeOnlyImportText("import type { A } from 'x';")).toBe(true);
+    expect(isTypeOnlyImportText("import type D from 'x';")).toBe(true);
+    expect(isTypeOnlyImportText("import type * as N from 'x';")).toBe(true);
+    expect(isTypeOnlyImportText("import { type A, type B as C } from 'x';")).toBe(true);
+    expect(isTypeOnlyImportText("import {\n  type A,\n  type B,\n} from 'x';")).toBe(true);
+  });
+
+  it('no marca imports de valor, mixtos, side-effect ni un default llamado type', () => {
+    expect(isTypeOnlyImportText("import { A } from 'x';")).toBe(false);
+    expect(isTypeOnlyImportText("import { type A, B } from 'x';")).toBe(false);
+    expect(isTypeOnlyImportText("import D, { type A } from 'x';")).toBe(false);
+    expect(isTypeOnlyImportText("import * as N from 'x';")).toBe(false);
+    expect(isTypeOnlyImportText("import 'x';")).toBe(false);
+    expect(isTypeOnlyImportText("import type from 'x';")).toBe(false);
+    expect(isTypeOnlyImportText("import {} from 'x';")).toBe(false);
   });
 });

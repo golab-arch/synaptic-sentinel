@@ -68,6 +68,29 @@ describe('parseTomo', () => {
     expect(tomo.findings[0]?.triage?.rationale).toBe('sin riesgo');
   });
 
+  it('v0.3.24 A4: conserva scaReachability cuando la CLI lo emite', () => {
+    const tomo = parseTomo({
+      summary: { scanId: 's', status: 'ok', totalFindings: 1 },
+      findings: [
+        {
+          severity: 'high',
+          category: 'SCA',
+          ruleId: 'CVE-1',
+          title: 't',
+          message: 'm',
+          location: { path: 'package-lock.json', startLine: 1 },
+          fingerprint: 'fp-1',
+          triage: { classification: 'inconclusive', confidence: 0.97, rationale: 'r' },
+          scaReachability: { status: 'not_established', evidence: 'Direct dependency.' },
+        },
+      ],
+    });
+    expect(tomo.findings[0]?.scaReachability).toEqual({
+      status: 'not_established',
+      evidence: 'Direct dependency.',
+    });
+  });
+
   it('conserva el contexto y la remediacion del Brain Layer cuando el finding los trae', () => {
     const tomo = parseTomo({
       summary: { scanId: 's', status: 'ok', totalFindings: 1 },

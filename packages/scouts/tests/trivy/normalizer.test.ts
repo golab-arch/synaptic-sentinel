@@ -2,7 +2,12 @@ import { describe, it, expect } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { TrivyOutputSchema, type TrivyOutput } from '../../src/trivy/trivy-output.js';
-import { normalizeTrivyOutput, parseTrivyFixedVersion } from '../../src/trivy/normalizer.js';
+import {
+  MAX_ADVISORY_DESCRIPTION_CHARS,
+  normalizeAdvisoryDescription,
+  normalizeTrivyOutput,
+  parseTrivyFixedVersion,
+} from '../../src/trivy/normalizer.js';
 
 /** Carga la salida JSON de Trivy capturada como fixture (curada de una corrida real). */
 async function loadFixture(): Promise<TrivyOutput> {
@@ -238,5 +243,135 @@ describe('normalizeTrivyOutput — DG-115 A Step 5 (dependencyContext + packageM
     // packageManager se sigue populando (de Result.Type) — degrada solo el ctx.
     expect(findings[0]?.sca?.packageManager).toBe('npm');
     expect(findings[0]?.sca?.dependencyContext).toBeUndefined();
+  });
+});
+
+describe('normalizeTrivyOutput — v0.3.24 A1 (introducedBy + advisoryDescription)', () => {
+  const ctx = { scanId: 'scan-a1', scoutId: 'trivy', rootPath: '/proyecto' };
+
+  /**
+   * Caso real de SAAS: `node-forge` llega via `firebase-admin` (directa) a
+   * traves de un intermedio; `fast-uri` es compartido por dos directas.
+   */
+  function buildChainFixture(): TrivyOutput {
+    return TrivyOutputSchema.parse({
+      Results: [
+        {
+          Target: 'package-lock.json',
+          Type: 'npm',
+          Vulnerabilities: [
+            {
+              VulnerabilityID: 'CVE-FORGE',
+              PkgID: 'node-forge@1.3.3',
+              PkgName: 'node-forge',
+              InstalledVersion: '1.3.3',
+              FixedVersion: '1.4.3',
+              Severity: 'HIGH',
+              Description: '  node-forge   is vulnerable\n\nwhen parsing   ASN.1 ',
+            },
+            {
+              VulnerabilityID: 'CVE-URI',
+              PkgID: 'fast-uri@3.1.0',
+              PkgName: 'fast-uri',
+              InstalledVersion: '3.1.0',
+              Severity: 'MEDIUM',
+            },
+            {
+              VulnerabilityID: 'CVE-FASTIFY',
+              PkgID: 'fastify@5.8.2',
+              PkgName: 'fastify',
+              InstalledVersion: '5.8.2',
+              Severity: 'HIGH',
+              Description: '',
+            },
+          ],
+          Packages: [
+            {
+              ID: 'firebase-admin@13.7.0',
+              Name: 'firebase-admin',
+              Relationship: 'direct',
+              DependsOn: ['google-auth-library@9.0.0'],
+            },
+            {
+              ID: 'google-auth-library@9.0.0',
+              Name: 'google-auth-library',
+              Relationship: 'indirect',
+              DependsOn: ['node-forge@1.3.3', 'fast-uri@3.1.0'],
+            },
+            { ID: 'node-forge@1.3.3', Name: 'node-forge', Relationship: 'indirect' },
+            {
+              ID: 'fastify@5.8.2',
+              Name: 'fastify',
+              Relationship: 'direct',
+              DependsOn: ['fast-uri@3.1.0'],
+            },
+            { ID: 'fast-uri@3.1.0', Name: 'fast-uri', Relationship: 'indirect' },
+          ],
+        },
+      ],
+    });
+  }
+
+  it('introducedBy sube por intermedios hasta la dependencia directa', () => {
+    const findings = normalizeTrivyOutput(buildChainFixture(), ctx);
+    const forge = findings.find((f) => f.sca?.packageName === 'node-forge');
+    expect(forge?.sca?.dependencyContext?.introducedBy).toEqual(['firebase-admin@13.7.0']);
+    // pinnedBy conserva su semantica de un nivel.
+    expect(forge?.sca?.dependencyContext?.pinnedBy).toEqual(['google-auth-library@9.0.0']);
+  });
+
+  it('introducedBy lista todas las directas que llegan al paquete, ordenadas', () => {
+    const findings = normalizeTrivyOutput(buildChainFixture(), ctx);
+    const uri = findings.find((f) => f.sca?.packageName === 'fast-uri');
+    expect(uri?.sca?.dependencyContext?.introducedBy).toEqual([
+      'fastify@5.8.2',
+      'firebase-admin@13.7.0',
+    ]);
+  });
+
+  it('una dependencia directa no tiene introductores', () => {
+    const findings = normalizeTrivyOutput(buildChainFixture(), ctx);
+    const fastify = findings.find((f) => f.sca?.packageName === 'fastify');
+    expect(fastify?.sca?.dependencyContext?.directness).toBe('direct');
+    expect(fastify?.sca?.dependencyContext?.introducedBy).toEqual([]);
+  });
+
+  it('tolera ciclos en DependsOn sin colgarse', () => {
+    const fx = buildChainFixture();
+    const pkgs = fx.Results?.[0]?.Packages;
+    pkgs?.push({
+      ID: 'cycle-a@1.0.0',
+      Name: 'cycle-a',
+      Relationship: 'indirect',
+      DependsOn: ['node-forge@1.3.3', 'cycle-b@1.0.0'],
+    });
+    pkgs?.push({
+      ID: 'cycle-b@1.0.0',
+      Name: 'cycle-b',
+      Relationship: 'indirect',
+      DependsOn: ['cycle-a@1.0.0'],
+    });
+    const findings = normalizeTrivyOutput(fx, ctx);
+    const forge = findings.find((f) => f.sca?.packageName === 'node-forge');
+    expect(forge?.sca?.dependencyContext?.introducedBy).toEqual(['firebase-admin@13.7.0']);
+  });
+
+  it('guarda la descripcion del advisory normalizada; omite la vacia', () => {
+    const findings = normalizeTrivyOutput(buildChainFixture(), ctx);
+    const forge = findings.find((f) => f.sca?.packageName === 'node-forge');
+    expect(forge?.sca?.advisoryDescription).toBe('node-forge is vulnerable when parsing ASN.1');
+    const fastify = findings.find((f) => f.sca?.packageName === 'fastify');
+    expect(fastify?.sca?.advisoryDescription).toBeUndefined();
+    const uri = findings.find((f) => f.sca?.packageName === 'fast-uri');
+    expect(uri?.sca?.advisoryDescription).toBeUndefined();
+  });
+
+  it('normalizeAdvisoryDescription recorta con … al tope', () => {
+    const long = 'x'.repeat(MAX_ADVISORY_DESCRIPTION_CHARS + 50);
+    const out = normalizeAdvisoryDescription(long);
+    expect(out).toHaveLength(MAX_ADVISORY_DESCRIPTION_CHARS);
+    expect(out?.endsWith('…')).toBe(true);
+    expect(normalizeAdvisoryDescription('   ')).toBeUndefined();
+    expect(normalizeAdvisoryDescription(undefined)).toBeUndefined();
   });
 });

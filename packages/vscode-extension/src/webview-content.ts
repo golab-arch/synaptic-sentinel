@@ -1,5 +1,10 @@
 import { triageLabel } from './diagnostics.js';
-import type { CostCardData, ExtensionFinding, ExtensionScanDiff } from './tomo.js';
+import {
+  SCA_UNESTABLISHED_LABEL,
+  type CostCardData,
+  type ExtensionFinding,
+  type ExtensionScanDiff,
+} from './tomo.js';
 
 /** Escapa los caracteres con significado en HTML (defensa anti-inyeccion). */
 export function escapeHtml(value: string): string {
@@ -159,6 +164,9 @@ const STYLE = `
      es "LLM confidence en su veredicto", NO prioridad. */
   .llm-confidence { font-size: 0.85em; opacity: 0.75;
     margin-left: 0.4rem; font-style: italic; }
+  /* v0.3.24 A4: evidencia de uso de un SCA inconcluso (reemplaza la confianza). */
+  .sca-evidence { display: block; font-size: 0.85em; opacity: 0.75;
+    margin-top: 0.2rem; font-style: italic; }
   .title { font-weight: 600; }
   .loc { font-family: var(--vscode-editor-font-family), monospace; font-size: 0.8em;
     color: var(--vscode-descriptionForeground); margin-top: 0.15rem; }
@@ -382,6 +390,23 @@ function formatConfidence(confidence: number): string {
 }
 
 /**
+ * v0.3.24 A4.1 (D1): en SCA, la confianza de un veredicto inconcluso no
+ * se muestra — mide cuán seguro está el modelo de "no poder decidir", no
+ * el riesgo, y se lee como si fuera lo contrario.
+ */
+function isScaInconclusive(category: string, classification: string): boolean {
+  return category === 'SCA' && classification === 'inconclusive';
+}
+
+/** Etiqueta de un veredicto histórico: "false positive 80%" o, en SCA inconcluso, "inconclusive". */
+function historicVerdictText(category: string, classification: string, confidence: number): string {
+  const label = triageLabel(classification);
+  return isScaInconclusive(category, classification)
+    ? label
+    : `${label} ${formatConfidence(confidence)}`;
+}
+
+/**
  * Texto del state badge del card. **DG-118 A (Cycle 109)**: ya NO incluye
  * el confidence% — fue empiricamente leido como "prioridad" por usuarios
  * novatos (user-handoff post-DG-115.1). La confianza del LLM se muestra
@@ -442,12 +467,26 @@ function renderCard(finding: ExtensionFinding): string {
     // DG-118 A: el LLM confidence% se muestra como linea secundaria con
     // label explicit "LLM confidence: N%" — clarifica que es CONFIANZA
     // del LLM en su veredicto, NO prioridad.
-    const confidenceHtml = `<span class="llm-confidence">LLM confidence: ${escapeHtml(formatConfidence(finding.triage.confidence))}</span>`;
-    parts.push(
-      `<div class="brain"><strong>Triage:</strong> ` +
-        `${escapeHtml(triageLabel(finding.triage.classification))} — ` +
-        `${escapeHtml(finding.triage.rationale)}${confidenceHtml}</div>`,
-    );
+    // v0.3.24 A4: un SCA inconcluso se muestra como afectado sin
+    // alcanzabilidad establecida, con la evidencia de uso en lugar de la
+    // confianza del LLM (un 95% sobre "no se puede decidir" se leia como
+    // certeza).
+    const reachability = finding.scaReachability;
+    if (reachability !== undefined) {
+      parts.push(
+        `<div class="brain"><strong>Triage:</strong> ` +
+          `${escapeHtml(SCA_UNESTABLISHED_LABEL.toLowerCase())} — ` +
+          `${escapeHtml(finding.triage.rationale)}` +
+          `<span class="sca-evidence">Evidence: ${escapeHtml(reachability.evidence)}</span></div>`,
+      );
+    } else {
+      const confidenceHtml = `<span class="llm-confidence">LLM confidence: ${escapeHtml(formatConfidence(finding.triage.confidence))}</span>`;
+      parts.push(
+        `<div class="brain"><strong>Triage:</strong> ` +
+          `${escapeHtml(triageLabel(finding.triage.classification))} — ` +
+          `${escapeHtml(finding.triage.rationale)}${confidenceHtml}</div>`,
+      );
+    }
   }
   // DG-130 A Sub-A2: section colapsable "Previously (N prior verdicts)".
   const previously = renderPreviouslySection(finding);
@@ -513,7 +552,12 @@ function renderVerdictChangedBanner(finding: ExtensionFinding): string {
   if (current === undefined || previous === undefined) return '';
   const classChanged = current.classification !== previous.classification;
   const confidenceDelta = Math.abs(current.confidence - previous.confidence);
-  const confidenceChanged = confidenceDelta >= 0.15;
+  // v0.3.24 A4.1: entre dos SCA inconclusos, un cambio de confianza no
+  // significa nada (D1) — solo cuenta el cambio de clasificación o provider.
+  const confidenceIgnored =
+    isScaInconclusive(finding.category, current.classification) &&
+    isScaInconclusive(finding.category, previous.classification);
+  const confidenceChanged = !confidenceIgnored && confidenceDelta >= 0.15;
   if (!classChanged && !confidenceChanged) return '';
   // Reason heurístico — precedencia: provider > class > confidence.
   let reason: string;
@@ -528,14 +572,16 @@ function renderVerdictChangedBanner(finding: ExtensionFinding): string {
   } else {
     reason = `Confidence changed significantly (Δ ${confidenceDelta.toFixed(2)}).`;
   }
-  const prevPct = formatConfidence(previous.confidence);
-  const currPct = formatConfidence(current.confidence);
-  const prevLabel = escapeHtml(triageLabel(previous.classification));
-  const currLabel = escapeHtml(triageLabel(current.classification));
+  const prevText = escapeHtml(
+    historicVerdictText(finding.category, previous.classification, previous.confidence),
+  );
+  const currText = escapeHtml(
+    historicVerdictText(finding.category, current.classification, current.confidence),
+  );
   return (
     `<div class="verdict-changed-banner">` +
     `<div class="banner-title">⚠ Verdict changed since last scan: ` +
-    `${prevLabel} ${escapeHtml(prevPct)} → ${currLabel} ${escapeHtml(currPct)}</div>` +
+    `${prevText} → ${currText}</div>` +
     `<div class="banner-reason">${escapeHtml(reason)}</div>` +
     `</div>`
   );
@@ -553,15 +599,16 @@ function renderPreviouslySection(finding: ExtensionFinding): string {
   if (history === undefined || history.length < 2) return '';
   const previous = history.slice(1); // Skip index 0 (current).
   const items = previous.map((v) => {
-    const label = escapeHtml(triageLabel(v.classification));
-    const pct = escapeHtml(formatConfidence(v.confidence));
+    const verdictText = escapeHtml(
+      historicVerdictText(finding.category, v.classification, v.confidence),
+    );
     const provider = escapeHtml(v.providerLabel);
     const ts = escapeHtml(formatVerdictTimestamp(v.createdAt));
     const rationale = escapeHtml(v.rationale);
     return (
       `<li>` +
       `<span class="prev-timestamp">${ts}</span>` +
-      `<span class="prev-classification">${label} ${pct}</span>` +
+      `<span class="prev-classification">${verdictText}</span>` +
       `<span class="prev-provider">${provider}</span>` +
       `<span class="prev-rationale">${rationale}</span>` +
       `</li>`

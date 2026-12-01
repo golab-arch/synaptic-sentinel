@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  colonyMemoryApplies,
   deriveFromLearning,
   LearningClassificationSchema,
   LearningRecordSchema,
@@ -61,6 +62,15 @@ describe('LearningRecordSchema', () => {
 describe('patternSignature', () => {
   it('deriva ${category}:${ruleId} del hallazgo', () => {
     expect(patternSignature({ category: 'IaC', ruleId: 'CKV_DOCKER_2' })).toBe('IaC:CKV_DOCKER_2');
+  });
+});
+
+describe('colonyMemoryApplies (v0.3.24 A3, D2)', () => {
+  it('SCA queda fuera de la memoria; las demas categorias la usan', () => {
+    expect(colonyMemoryApplies({ category: 'SCA' })).toBe(false);
+    for (const category of ['SAST', 'Secrets', 'IaC'] as const) {
+      expect(colonyMemoryApplies({ category })).toBe(true);
+    }
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -221,6 +221,54 @@ describe('runTriageCommand', () => {
     db.close();
   });
 
+  it('v0.3.24 A3: los SCA no se pre-clasifican por memoria ni le aportan patrones', async () => {
+    root = join(tmpdir(), `triage-sca-no-memory-${randomUUID()}`);
+    const scanId = seedDirectFastify(root, {
+      'src/server.ts': "import Fastify from 'fastify';\nFastify();\n",
+    });
+    // Evidencia fuerte (>= umbral 3) previa de que "SCA:CVE-2026-92081" es TP.
+    const seeded = openDb(root);
+    seeded.recordLearningBatch(
+      Array.from({ length: 3 }, () => ({
+        signature: 'SCA:CVE-2026-92081',
+        classification: 'real_pattern' as const,
+      })),
+      scanId,
+    );
+    seeded.close();
+    let triageCalls = 0;
+    const llm: LlmClient = {
+      complete: (request) => {
+        if (request.system.includes('Plan a code search')) {
+          return Promise.resolve('{"probes":[]}');
+        }
+        if (request.system.includes('TRIAGE')) triageCalls += 1;
+        return fakeLlm().complete(request); // triage → true_positive
+      },
+    };
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      expect(await runTriageCommand({ path: root, llmClient: llm, noGroup: true })).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+    // Corrida normal (sin re-triage): igual se consulta al modelo.
+    expect(triageCalls).toBe(1);
+    const db = openDb(root);
+    const verdicts = db.getTriageVerdicts();
+    expect(verdicts.map((v) => [v.agentId, v.classification])).toEqual([
+      ['triage', 'true_positive'],
+    ]);
+    // El TP del modelo no suma evidencia al patron SCA (sigue en 3).
+    expect(
+      db
+        .getLearningRecords()
+        .filter((r) => r.patternSignature === 'SCA:CVE-2026-92081')
+        .map((r) => r.evidenceCount),
+    ).toEqual([3]);
+    db.close();
+  });
+
   it('--re-triage conserva el veredicto previo de los hallazgos cuyo triage falla', async () => {
     root = join(tmpdir(), `triage-retriage-keep-${randomUUID()}`);
     seedDb(root, ['fp-0', 'fp-1']);
@@ -381,12 +429,244 @@ describe('runTriageCommand', () => {
     db.close();
   });
 
+  it('v0.3.24 A2: el prompt SCA trae la evidencia y las lineas de uso leidas del proyecto', async () => {
+    root = join(tmpdir(), `triage-sca-${randomUUID()}`);
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(
+      join(root, 'src', 'server.ts'),
+      "import Fastify from 'fastify';\nconst app = Fastify({ logger: true });\n",
+    );
+    mkdirSync(join(root, '.sentinel'), { recursive: true });
+    const seed = ColonyDb.open(join(root, '.sentinel', 'colony.db'));
+    const scanId = randomUUID();
+    seed.insertScan({ id: scanId, startedAt: new Date().toISOString() });
+    seed.insertPheromones([
+      {
+        id: randomUUID(),
+        type: 'finding',
+        agentId: 'trivy',
+        scanId,
+        payload: {
+          id: randomUUID(),
+          scanId,
+          scoutId: 'trivy',
+          severity: 'high',
+          category: 'SCA',
+          ruleId: 'CVE-2026-33806',
+          title: 'fastify: schema validation bypass',
+          message: 'fastify 5.8.2 is vulnerable (CVE-2026-33806); fixed in 5.8.5.',
+          location: { path: 'package-lock.json', startLine: 1 },
+          complianceRefs: ['CVE-2026-33806'],
+          fingerprint: 'sca-fastify',
+          lifecycleState: 'new',
+          createdAt: new Date().toISOString(),
+          sca: {
+            packageName: 'fastify',
+            installedVersion: '5.8.2',
+            fixVersions: ['5.8.5'],
+            packageManager: 'npm',
+            usage: {
+              importerCount: 1,
+              runtimeImporterCount: 1,
+              importers: [{ path: 'src/server.ts', trustBoundary: 'startup-config' }],
+              viaIntroducers: [],
+            },
+          },
+        },
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    seed.close();
+
+    const triagePrompts: string[] = [];
+    const base = fakeLlm();
+    const llm: LlmClient = {
+      complete: (request) => {
+        if (request.system.includes('TRIAGE')) triagePrompts.push(request.user);
+        return base.complete(request);
+      },
+    };
+    expect(await runTriageCommand({ path: root, llmClient: llm, noGroup: true })).toBe(0);
+    expect(triagePrompts).toHaveLength(1);
+    expect(triagePrompts[0]).toContain('Dependency evidence');
+    expect(triagePrompts[0]).toContain('  · src/server.ts [startup-config]');
+    expect(triagePrompts[0]).toContain("      L1: import Fastify from 'fastify';");
+    expect(triagePrompts[0]).toContain('      L2: const app = Fastify({ logger: true });');
+
+    // Las lineas citadas son solo del prompt: el hallazgo persistido no cambia.
+    const db = openDb(root);
+    const persisted = db
+      .getPheromonesByScan(scanId)
+      .map((p) => p.payload as { sca?: { usage?: { importers: { excerpt?: unknown }[] } } });
+    expect(persisted[0]?.sca?.usage?.importers[0]?.excerpt).toBeUndefined();
+    db.close();
+  });
+
+  it('v0.3.24 A2b: dependencia directa en runtime → plan, busqueda en el codigo, prompt y guard', async () => {
+    root = join(tmpdir(), `triage-sca-probe-${randomUUID()}`);
+    seedDirectFastify(root, {
+      'src/server.ts':
+        "import Fastify from 'fastify';\nconst app = Fastify({ trustProxy: true });\n",
+      'src/__tests__/server.test.ts': 'const s = Fastify({ http2: true });\n',
+    });
+    const triagePrompts: string[] = [];
+    let planCalls = 0;
+    const llm: LlmClient = {
+      complete: (request) => {
+        if (request.system.includes('Plan a code search')) {
+          planCalls += 1;
+          return Promise.resolve(
+            '{"probes":[{"condition":"HTTP/2 is enabled","terms":["http2"]},' +
+              '{"condition":"trustProxy is configured","terms":["trustProxy"]}]}',
+          );
+        }
+        if (request.system.includes('TRIAGE')) {
+          triagePrompts.push(request.user);
+          return Promise.resolve(
+            '{"rationale":"Feature search: http2 has no occurrences, so the HTTP/2 path is not enabled.",' +
+              '"classification":"false_positive","confidence":0.95}',
+          );
+        }
+        return fakeLlm().complete(request);
+      },
+    };
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((msg: unknown) => {
+      logs.push(String(msg));
+    });
+    try {
+      expect(await runTriageCommand({ path: root, llmClient: llm, noGroup: true })).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(planCalls).toBe(1);
+    expect(triagePrompts[0]).toContain(
+      "- Feature search (SENTINEL searched 1 non-test source file(s) in this lockfile's scope",
+    );
+    // El test con http2 no cuenta; trustProxy si aparece en el codigo.
+    expect(triagePrompts[0]).toContain('  · HTTP/2 is enabled [http2]: no occurrences.');
+    expect(triagePrompts[0]).toContain('  · trustProxy is configured [trustProxy]: 1 line(s)');
+    expect(triagePrompts[0]).toContain(
+      '      src/server.ts:L2: const app = Fastify({ trustProxy: true });',
+    );
+    expect(logs).toContain(
+      '    feature search: 2 condition(s), 1 with no occurrences in 1 file(s)',
+    );
+
+    const db = openDb(root);
+    const verdict = db.getTriageVerdicts()[0];
+    expect(verdict?.classification).toBe('false_positive');
+    expect(verdict?.confidence).toBe(0.8); // MAX_PROBE_DISMISSAL_CONFIDENCE
+    // La busqueda es solo del prompt: el hallazgo persistido no cambia.
+    const persisted = db.getPheromonesByScan(db.getTriageVerdicts()[0]?.scanId ?? '');
+    expect((persisted[0]?.payload as { sca?: { probeSearch?: unknown } }).sca?.probeSearch).toBe(
+      undefined,
+    );
+    db.close();
+  });
+
+  it('v0.3.24 A2b: si el plan falla, se tria sin busqueda y el guard impide el descarte', async () => {
+    root = join(tmpdir(), `triage-sca-probe-fail-${randomUUID()}`);
+    seedDirectFastify(root, { 'src/server.ts': "import Fastify from 'fastify';\nFastify();\n" });
+    const triagePrompts: string[] = [];
+    const llm: LlmClient = {
+      complete: (request) => {
+        if (request.system.includes('Plan a code search')) {
+          return Promise.resolve('I cannot help with that.');
+        }
+        triagePrompts.push(request.user);
+        return Promise.resolve(
+          '{"rationale":"Not used.","classification":"false_positive","confidence":0.9}',
+        );
+      },
+    };
+    const warns: string[] = [];
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation((msg: unknown) => {
+      warns.push(String(msg));
+    });
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      expect(await runTriageCommand({ path: root, llmClient: llm, noGroup: true })).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+    expect(warns.some((w) => w.startsWith('    feature search skipped for CVE-2026-92081'))).toBe(
+      true,
+    );
+    expect(triagePrompts[0]).not.toContain('Feature search');
+    const db = openDb(root);
+    expect(db.getTriageVerdicts()[0]?.classification).toBe('inconclusive');
+    db.close();
+  });
+
   it('falla si no hay colony.db en el proyecto', async () => {
     root = join(tmpdir(), `triage-${randomUUID()}`);
     mkdirSync(root, { recursive: true });
     expect(await runTriageCommand({ path: root, llmClient: fakeLlm() })).toBe(1);
   });
 });
+
+/**
+ * v0.3.24 A2b: proyecto con archivos fuente y un hallazgo SCA de fastify
+ * como dependencia directa cargada en runtime (candidato a busqueda).
+ */
+function seedDirectFastify(projectRoot: string, files: Record<string, string>): string {
+  for (const [rel, text] of Object.entries(files)) {
+    const abs = join(projectRoot, rel);
+    mkdirSync(join(abs, '..'), { recursive: true });
+    writeFileSync(abs, text);
+  }
+  mkdirSync(join(projectRoot, '.sentinel'), { recursive: true });
+  const seed = ColonyDb.open(join(projectRoot, '.sentinel', 'colony.db'));
+  const scanId = randomUUID();
+  seed.insertScan({ id: scanId, startedAt: new Date().toISOString() });
+  seed.insertPheromones([
+    {
+      id: randomUUID(),
+      type: 'finding',
+      agentId: 'trivy',
+      scanId,
+      payload: {
+        id: randomUUID(),
+        scanId,
+        scoutId: 'trivy',
+        severity: 'high',
+        category: 'SCA',
+        ruleId: 'CVE-2026-92081',
+        title: 'fastify: crash via reply.trailer over HTTP/2',
+        message: 'fastify 5.8.2 is vulnerable (CVE-2026-92081); fixed in 5.8.5.',
+        location: { path: 'package-lock.json', startLine: 1 },
+        complianceRefs: ['CVE-2026-92081'],
+        fingerprint: 'sca-fastify-http2',
+        lifecycleState: 'new',
+        createdAt: new Date().toISOString(),
+        sca: {
+          packageName: 'fastify',
+          installedVersion: '5.8.2',
+          fixVersions: ['5.8.5'],
+          packageManager: 'npm',
+          advisoryDescription: 'Servers with HTTP/2 enabled that call reply.trailer() can crash.',
+          dependencyContext: {
+            directness: 'direct',
+            pinnedBy: [],
+            hasSiblingFixedCopy: false,
+            introducedBy: [],
+          },
+          usage: {
+            importerCount: 1,
+            runtimeImporterCount: 1,
+            importers: [{ path: 'src/server.ts' }],
+            viaIntroducers: [],
+          },
+        },
+      },
+      createdAt: new Date().toISOString(),
+    },
+  ]);
+  seed.close();
+  return scanId;
+}
 
 /** LlmClient que cuenta las llamadas por agente (por su system prompt). */
 function countingStage4Llm(opts: { failRemediation?: boolean } = {}): {

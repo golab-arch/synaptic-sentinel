@@ -135,10 +135,136 @@ export const DependencyContextSchema = z.object({
    * UX se vuelve FUERTE.
    */
   hasSiblingFixedCopy: z.boolean().default(false),
+  /**
+   * v0.3.24 A1 (SCA evidence): IDs `name@version` de las dependencias
+   * DIRECTAS del proyecto que introducen esta copia (recorrido en anchura
+   * por el grafo inverso de `DependsOn` hasta un package `direct`). Vacio
+   * para una dependencia directa, o si el lockfile no expone el grafo.
+   * Ejemplo SAAS: `node-forge@1.3.3` → `['firebase-admin@13.7.0']`.
+   */
+  introducedBy: z.array(z.string().min(1)).default([]),
 });
 
 /** Contexto de dependency-graph de un finding SCA. */
 export type DependencyContext = z.infer<typeof DependencyContextSchema>;
+
+/**
+ * v0.3.24 A1: un archivo del proyecto que importa un paquete (evidencia de
+ * uso SCA). `role`/`trustBoundary` vienen del Interaction Graph.
+ */
+export const ScaUsageFileSchema = z.object({
+  /** Ruta relativa (POSIX) del archivo importador. */
+  path: z.string().min(1),
+  /** Rol inferido del archivo (`entry`, `library`, `test`, ...). */
+  role: z.string().min(1).optional(),
+  /** Exposicion del archivo (`public-entry`, `test-fixture`, ...). */
+  trustBoundary: z.string().min(1).optional(),
+  /**
+   * v0.3.24 A2: `true` si el archivo importa el paquete SOLO como tipos
+   * (`import type`): no lo carga en runtime. Ausente = import de valor o
+   * dato previo a A2.
+   */
+  typeOnly: z.boolean().optional(),
+  /**
+   * v0.3.24 A2 (D4): lineas del archivo donde se importa / usa el paquete.
+   * Las agrega el comando triage en memoria, justo antes del prompt; NO se
+   * persisten con el hallazgo del scan.
+   */
+  excerpt: z.array(z.object({ line: z.number().int().positive(), text: z.string() })).optional(),
+});
+
+/** Archivo importador de un paquete. */
+export type ScaUsageFile = z.infer<typeof ScaUsageFileSchema>;
+
+/** v0.3.24 A1: importadores de una dependencia directa que introduce el paquete. */
+export const ScaIntroducerUsageSchema = z.object({
+  /** Nombre del paquete introductor (sin version), e.g. `firebase-admin`. */
+  packageName: z.string().min(1),
+  /** Total de archivos del proyecto que lo importan. */
+  importerCount: z.number().int().nonnegative(),
+  /** v0.3.24 A2: de esos, cuantos lo cargan en runtime (no solo tipos). */
+  runtimeImporterCount: z.number().int().nonnegative().optional(),
+  /** Muestra acotada de esos archivos (runtime y mas expuestos primero). */
+  importers: z.array(ScaUsageFileSchema).default([]),
+});
+
+/** Uso de un paquete introductor. */
+export type ScaIntroducerUsage = z.infer<typeof ScaIntroducerUsageSchema>;
+
+/**
+ * v0.3.24 A1 (SCA evidence): evidencia determinista de uso del paquete
+ * vulnerable en el codigo del proyecto, calculada desde los bare imports
+ * del Interaction Graph y acotada al lockfile del hallazgo (en un monorepo
+ * con varios lockfiles, cada archivo pertenece al lockfile mas cercano).
+ *
+ * `undefined` = no analizado (ecosistema no soportado o graph no
+ * disponible) — distinto de `importerCount: 0` (analizado: nadie lo importa).
+ */
+export const ScaUsageSchema = z.object({
+  /** Total de archivos que importan el paquete vulnerable directamente. */
+  importerCount: z.number().int().nonnegative(),
+  /**
+   * v0.3.24 A2: de esos, cuantos lo cargan en runtime (excluye `import
+   * type`). Ausente en datos previos a A2 (desconocido).
+   */
+  runtimeImporterCount: z.number().int().nonnegative().optional(),
+  /** Muestra acotada de esos archivos (runtime y mas expuestos primero). */
+  importers: z.array(ScaUsageFileSchema).default([]),
+  /** Uso de cada dependencia directa que introduce el paquete (si es transitivo). */
+  viaIntroducers: z.array(ScaIntroducerUsageSchema).default([]),
+});
+
+/** Evidencia de uso de un paquete vulnerable. */
+export type ScaUsage = z.infer<typeof ScaUsageSchema>;
+
+/**
+ * v0.3.24 A2b: resultado de buscar en el codigo del proyecto los
+ * identificadores de una condicion que el advisory exige (una opcion, un
+ * metodo, un keyword de schema). Cero ocurrencias = la condicion no se
+ * cumple en ningun archivo buscado.
+ */
+export const ScaProbeResultSchema = z.object({
+  /** Condicion del advisory, en palabras del modelo que planifico la busqueda. */
+  condition: z.string().min(1),
+  /** Identificadores buscados (palabra completa, sin distinguir mayusculas). */
+  terms: z.array(z.string().min(1)).min(1),
+  /** Lineas con al menos una ocurrencia, en todos los archivos buscados. */
+  matchCount: z.number().int().nonnegative(),
+  /** Archivos con al menos una ocurrencia. */
+  fileCount: z.number().int().nonnegative(),
+  /** Primeras ocurrencias, para que el modelo las juzgue. */
+  samples: z
+    .array(
+      z.object({
+        path: z.string().min(1),
+        line: z.number().int().positive(),
+        text: z.string(),
+      }),
+    )
+    .default([]),
+});
+
+/** Resultado de una condicion buscada. */
+export type ScaProbeResult = z.infer<typeof ScaProbeResultSchema>;
+
+/**
+ * v0.3.24 A2b: busqueda de condiciones del advisory en los archivos fuente
+ * (no tests) del alcance del lockfile. La agrega el comando triage en
+ * memoria, justo antes del prompt; NO se persiste con el hallazgo.
+ */
+export const ScaProbeSearchSchema = z.object({
+  /** Archivos fuente buscados. */
+  filesSearched: z.number().int().nonnegative(),
+  /**
+   * `false` si algun archivo fuente no se pudo leer o excedia el tope de
+   * tamano: entonces "cero ocurrencias" no prueba ausencia.
+   */
+  complete: z.boolean(),
+  probes: z.array(ScaProbeResultSchema).default([]),
+});
+
+/** Busqueda de condiciones de un advisory. */
+export type ScaProbeSearch = z.infer<typeof ScaProbeSearchSchema>;
 
 export const ScaMetadataSchema = z.object({
   /** Nombre del paquete (e.g. `protobufjs`, `@protobufjs/utf8`). */
@@ -161,6 +287,16 @@ export const ScaMetadataSchema = z.object({
   packageManager: z.string().optional(),
   /** Contexto de dependency-graph (DG-115 A). */
   dependencyContext: DependencyContextSchema.optional(),
+  /**
+   * v0.3.24 A1: descripcion del advisory (Trivy `Description`), recortada.
+   * Suele nombrar la funcion, opcion o condicion vulnerable — la pieza que
+   * permite contrastar el advisory con el uso real del paquete.
+   */
+  advisoryDescription: z.string().min(1).optional(),
+  /** v0.3.24 A1: evidencia de uso del paquete en el codigo del proyecto. */
+  usage: ScaUsageSchema.optional(),
+  /** v0.3.24 A2b: busqueda de condiciones del advisory (solo en memoria, triage). */
+  probeSearch: ScaProbeSearchSchema.optional(),
 });
 
 /** Metadata SCA. */

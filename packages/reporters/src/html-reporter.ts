@@ -1,4 +1,4 @@
-import { SEVERITY_RANK } from '@synaptic-sentinel/core';
+import { SCA_UNESTABLISHED_LABEL, SEVERITY_RANK } from '@synaptic-sentinel/core';
 import type { Tomo, TomoFinding } from './tomo.js';
 
 /** Severidades en orden de gravedad descendente, para presentacion. */
@@ -106,6 +106,18 @@ function renderChips(counts: Readonly<Record<string, number>>): string {
 function renderTriage(finding: TomoFinding): string {
   const triage = finding.triage;
   if (triage === undefined) return '';
+  // v0.3.24 A4: SCA inconcluso → afectado sin alcanzabilidad establecida.
+  // Sin la confianza del modelo (se leia como certeza) y con la evidencia
+  // de uso determinista.
+  const reachability = finding.scaReachability;
+  if (reachability !== undefined) {
+    return (
+      `<p class="triage"><span class="badge triage-inc">` +
+      `${escapeHtml(SCA_UNESTABLISHED_LABEL)}</span> — ${escapeHtml(triage.rationale)}</p>` +
+      `<p class="triage evidence"><strong>Evidence:</strong> ` +
+      `${escapeHtml(reachability.evidence)}</p>`
+    );
+  }
   return (
     `<p class="triage"><span class="badge ${triageClass(triage.classification)}">` +
     `Triage: ${escapeHtml(triageLabel(triage.classification))}</span> ` +

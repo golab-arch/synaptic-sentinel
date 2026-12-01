@@ -3,9 +3,13 @@ import {
   TRUST_BOUNDARY_ATTACK_SURFACE,
   TriageClassificationSchema,
   TriageVerdictSchema,
+  scaProductionLoaderCount,
   type DataflowTrace,
   type Finding,
   type FindingCategory,
+  type ScaMetadata,
+  type ScaProbeSearch,
+  type ScaUsageFile,
   type TriageClassification,
   type TriageVerdict,
 } from '@synaptic-sentinel/core';
@@ -77,6 +81,31 @@ Criteria:
   future-dated", or similar — that judgement is out of scope.
 - inconclusive: missing context (surrounding code, data flow, configuration)
   to decide between true_positive and false_positive.
+
+Dependency (SCA) findings:
+- The vulnerable package and version are facts. The question is whether
+  this project exercises the vulnerable code path. Use the "Dependency
+  evidence" section: the advisory text (it usually names the vulnerable
+  function, option, or input), the dependency path, and which project files
+  load the package (or the direct dependency that pulls it in) at runtime,
+  with the quoted lines.
+- true_positive: the evidence shows the project uses the package the way the
+  advisory describes as vulnerable (the affected function, option, or input
+  type), on a path an attacker can reach.
+- false_positive: ONLY when the evidence shows the vulnerable code path is
+  not exercised — e.g. no project file loads the package or its introducing
+  dependency at runtime (type-only imports are erased at compile time and
+  load nothing), or the "Feature search" found no occurrence of the
+  identifiers of a condition the advisory REQUIRES (cite that condition and
+  the search). Never because the package merely seems unused without that
+  evidence. Occurrences found by the search do not prove the vulnerable path
+  runs: judge the quoted lines.
+- inconclusive: whether the vulnerable code runs depends on internals the
+  evidence does not show — typical for transitive dependencies, where you can
+  see that the direct dependency is used but not whether it calls the
+  vulnerable function.
+- In the rationale, cite the dependency path and the usage evidence, or
+  state that there is none.
 
 Respond ONLY with a valid JSON object, no markdown and no extra text. Use the
 field order shown below: write the rationale FIRST as a brief reasoning chain
@@ -249,6 +278,126 @@ export function formatInteractionContext(finding: Finding): string {
   return parts.join('\n');
 }
 
+/** v0.3.24 A2: archivo importador con su exposicion, rol y lineas citadas. */
+function formatUsageFile(file: ScaUsageFile): string[] {
+  const tags = [file.trustBoundary, file.role !== undefined ? `role ${file.role}` : undefined]
+    .filter((t): t is string => t !== undefined)
+    .join(', ');
+  const typeOnly = file.typeOnly === true ? ' (type-only import: not loaded at runtime)' : '';
+  const out = [`  · ${file.path}${tags.length > 0 ? ` [${tags}]` : ''}${typeOnly}`];
+  for (const line of file.excerpt ?? []) {
+    out.push(`      L${String(line.line)}: ${line.text}`);
+  }
+  return out;
+}
+
+/** v0.3.24 A2: "N file(s) import it; R load it at runtime, T only as types." */
+function describeImporters(
+  importerCount: number,
+  runtimeImporterCount: number | undefined,
+): string {
+  if (importerCount === 0) return 'no project file imports it.';
+  const base = `${String(importerCount)} project file(s) import it`;
+  if (runtimeImporterCount === undefined) return `${base}.`;
+  const typeOnly = importerCount - runtimeImporterCount;
+  return (
+    `${base}; ${String(runtimeImporterCount)} load it at runtime` +
+    (typeOnly > 0
+      ? `, ${String(typeOnly)} only as types (\`import type\`, erased at compile time).`
+      : '.')
+  );
+}
+
+function formatUsageList(
+  files: readonly ScaUsageFile[],
+  importerCount: number,
+  lines: string[],
+): void {
+  for (const file of files) lines.push(...formatUsageFile(file));
+  const elided = importerCount - files.length;
+  if (elided > 0) lines.push(`  · … (+${String(elided)} more file(s))`);
+}
+
+/**
+ * v0.3.24 A2: seccion "Dependency evidence" del prompt de un hallazgo SCA —
+ * advisory, CWE, camino de dependencia y uso en el codigo (con lineas
+ * citadas si el comando triage las agrego). Vacio si no es SCA. Pura.
+ */
+export function formatScaEvidence(finding: Finding): string {
+  const sca = finding.sca;
+  if (finding.category !== 'SCA' || sca === undefined) return '';
+  const lines: string[] = [
+    "Dependency evidence (computed by SENTINEL from the lockfile and the project's imports; " +
+      'it shows usage, not whether the vulnerable function runs):',
+  ];
+  const fix = sca.fixVersions.length > 0 ? `; fixed in ${sca.fixVersions.join(', ')}` : '';
+  const manager = sca.packageManager !== undefined ? ` (${sca.packageManager})` : '';
+  lines.push(`- Package: ${sca.packageName} ${sca.installedVersion}${manager}${fix}`);
+  const cwes = finding.complianceRefs.filter((ref) => /^CWE-\d+$/.test(ref));
+  if (cwes.length > 0) lines.push(`- Weakness: ${cwes.join(', ')}`);
+  if (sca.advisoryDescription !== undefined) lines.push(`- Advisory: ${sca.advisoryDescription}`);
+
+  const ctx = sca.dependencyContext;
+  const introducedBy = ctx?.introducedBy ?? [];
+  if (ctx?.directness === 'direct') {
+    lines.push('- Dependency path: direct dependency of the project.');
+  } else if (introducedBy.length > 0) {
+    lines.push(
+      `- Dependency path: transitive, introduced by the direct dependenc${introducedBy.length === 1 ? 'y' : 'ies'} ${introducedBy.join(', ')}.`,
+    );
+  } else {
+    lines.push('- Dependency path: not available from the lockfile.');
+  }
+
+  const usage = sca.usage;
+  if (usage === undefined) {
+    lines.push(
+      '- Project usage: not analyzed (no import-to-package mapping for this ecosystem, or ' +
+        'the project graph was unavailable).',
+    );
+    return lines.join('\n');
+  }
+  lines.push(
+    `- Direct usage of ${sca.packageName}: ${describeImporters(usage.importerCount, usage.runtimeImporterCount)}`,
+  );
+  formatUsageList(usage.importers, usage.importerCount, lines);
+  for (const via of usage.viaIntroducers) {
+    lines.push(
+      `- Usage of the introducing dependency ${via.packageName}: ${describeImporters(via.importerCount, via.runtimeImporterCount)}`,
+    );
+    formatUsageList(via.importers, via.importerCount, lines);
+  }
+  if (sca.probeSearch !== undefined) lines.push(...formatProbeSearch(sca.probeSearch));
+  return lines.join('\n');
+}
+
+/** v0.3.24 A2b: lineas de la busqueda de condiciones del advisory. */
+function formatProbeSearch(search: ScaProbeSearch): string[] {
+  const scope =
+    `SENTINEL searched ${String(search.filesSearched)} non-test source file(s) in this ` +
+    "lockfile's scope for each condition's identifiers, as whole words, case-insensitive";
+  const lines = [
+    search.complete
+      ? `- Feature search (${scope}):`
+      : `- Feature search (${scope}; INCOMPLETE — some files could not be searched, so no ` +
+        'occurrences does not prove absence):',
+  ];
+  for (const probe of search.probes) {
+    const head = `  · ${probe.condition} [${probe.terms.join(', ')}]`;
+    if (probe.matchCount === 0) {
+      lines.push(`${head}: no occurrences.`);
+      continue;
+    }
+    lines.push(
+      `${head}: ${String(probe.matchCount)} line(s) in ${String(probe.fileCount)} file(s), e.g.`,
+    );
+    for (const sample of probe.samples) {
+      lines.push(`      ${sample.path}:L${String(sample.line)}: ${sample.text}`);
+    }
+  }
+  return lines;
+}
+
 /**
  * Formatea un `DataflowTrace` para incluir en el user prompt del Triage
  * Agent (DG-112 A Step 3). Aplica caps defensivos: si los intermediate
@@ -344,6 +493,78 @@ export function guardAgainstFabricatedDismissals(
 }
 
 /**
+ * v0.3.24 A2b: tope de confianza de un `false_positive` SCA que se apoya en
+ * la busqueda de condiciones (el paquete SI se carga en runtime; la
+ * ausencia de un identificador es evidencia fuerte, no prueba formal).
+ */
+export const MAX_PROBE_DISMISSAL_CONFIDENCE = 0.8;
+
+/**
+ * `true` si la evidencia de uso muestra que el paquete no se carga en
+ * runtime fuera de tests: ni directamente ni (si es transitivo) por ninguna
+ * de las dependencias directas que lo introducen. Transitivo sin
+ * introductores conocidos → `false` (podria cargarlo uno que no vemos).
+ */
+export function scaHasNoProductionLoad(sca: ScaMetadata | undefined): boolean {
+  const usage = sca?.usage;
+  if (sca === undefined || usage === undefined) return false;
+  if (scaProductionLoaderCount(usage) > 0) return false;
+  if (sca.dependencyContext?.directness === 'direct') return true;
+  const introducers = sca.dependencyContext?.introducedBy ?? [];
+  if (introducers.length === 0 || usage.viaIntroducers.length === 0) return false;
+  return usage.viaIntroducers.every((via) => scaProductionLoaderCount(via) === 0);
+}
+
+function demoteScaDismissal(verdict: TriageVerdict, reason: string): TriageVerdict {
+  const truncatedOriginal =
+    verdict.rationale.length > 200 ? `${verdict.rationale.slice(0, 200)}...` : verdict.rationale;
+  return {
+    classification: 'inconclusive',
+    confidence: 0.5,
+    rationale: `Brain Layer guard: ${reason} Overriding to inconclusive. Original rationale: ${truncatedOriginal}`,
+  };
+}
+
+/**
+ * v0.3.24 A2 (D3) + A2b: un SCA solo puede descartarse como
+ * `false_positive` con evidencia determinista:
+ * - el paquete no se carga en runtime fuera de tests ({@link scaHasNoProductionLoad}), o
+ * - se carga, pero una busqueda completa de condiciones del advisory dio
+ *   cero ocurrencias en al menos una condicion (confianza recortada a
+ *   {@link MAX_PROBE_DISMISSAL_CONFIDENCE}).
+ * Si no, el FP se baja a `inconclusive`. Solo protege esa direccion: un TP
+ * o un INC no se tocan. Pura.
+ */
+export function guardScaFalsePositiveWithoutUsage(
+  verdict: TriageVerdict,
+  finding: Finding | undefined,
+): TriageVerdict {
+  if (finding?.category !== 'SCA' || verdict.classification !== 'false_positive') return verdict;
+  const sca = finding.sca;
+  if (sca?.usage === undefined) {
+    return demoteScaDismissal(
+      verdict,
+      'a dependency finding is dismissed as a false positive only with usage evidence, and ' +
+        'project usage of this package was not analyzed.',
+    );
+  }
+  if (scaHasNoProductionLoad(sca)) return verdict;
+  const search = sca.probeSearch;
+  const absentCondition =
+    search?.complete === true && search.probes.some((probe) => probe.matchCount === 0);
+  if (absentCondition) {
+    return verdict.confidence > MAX_PROBE_DISMISSAL_CONFIDENCE
+      ? { ...verdict, confidence: MAX_PROBE_DISMISSAL_CONFIDENCE }
+      : verdict;
+  }
+  return demoteScaDismissal(
+    verdict,
+    'the project loads this dependency (or the dependency that introduces it) at runtime, ' +
+      'and no complete feature search found a condition the advisory requires to be absent.',
+  );
+}
+
+/**
  * Triage Agent — reduce falsos positivos clasificando cada hallazgo crudo
  * de un scout (v0.4 §3.6). Es un `BrainAgent`: prompt + parser, sin estado.
  *
@@ -365,6 +586,8 @@ export class TriageAgent implements BrainAgent<Finding, TriageVerdict> {
    * call actual. `''` antes de cualquier `buildPrompt` — el guard skip-ea.
    */
   #lastFindingCategory: FindingCategory | '' = '';
+  /** v0.3.24 A2: ultimo finding de `buildPrompt`, para el guard D3. */
+  #lastFinding: Finding | undefined;
 
   constructor(options: TriageAgentOptions = {}) {
     this.#currentDate = options.currentDate ?? currentDateIso();
@@ -372,6 +595,7 @@ export class TriageAgent implements BrainAgent<Finding, TriageVerdict> {
 
   buildPrompt(finding: Finding): AgentPrompt {
     this.#lastFindingCategory = finding.category;
+    this.#lastFinding = finding;
     const snippet = finding.location.snippet ?? '(not available)';
     // DG-112 A Step 3: incluye el dataflow trace cuando esta disponible
     // (reglas mode:taint del OpenGrep scout) para que el modelo razone
@@ -390,6 +614,9 @@ export class TriageAgent implements BrainAgent<Finding, TriageVerdict> {
     // importa, qué símbolos define. Fallback graceful si no está poblado.
     const interactionContext = formatInteractionContext(finding);
     const interactionSection = interactionContext.length > 0 ? ['', interactionContext] : [];
+    // v0.3.24 A2: evidencia SCA (advisory, camino, uso en el codigo).
+    const scaEvidence = formatScaEvidence(finding);
+    const scaSection = scaEvidence.length > 0 ? ['', scaEvidence] : [];
     const user = [
       `Current date (real-world authoritative): ${this.#currentDate}`,
       '',
@@ -403,6 +630,7 @@ export class TriageAgent implements BrainAgent<Finding, TriageVerdict> {
       `- Code:\n${snippet}`,
       ...dataflowSection,
       ...interactionSection,
+      ...scaSection,
     ].join('\n');
     return { system: SYSTEM_PROMPT, user };
   }
@@ -422,6 +650,9 @@ export class TriageAgent implements BrainAgent<Finding, TriageVerdict> {
       throw new JsonParseError(raw, cause);
     }
     const verdict = TriageVerdictSchema.parse(parsed);
-    return guardAgainstFabricatedDismissals(verdict, this.#lastFindingCategory);
+    return guardScaFalsePositiveWithoutUsage(
+      guardAgainstFabricatedDismissals(verdict, this.#lastFindingCategory),
+      this.#lastFinding,
+    );
   }
 }

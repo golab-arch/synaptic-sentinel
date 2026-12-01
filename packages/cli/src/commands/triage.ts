@@ -2,11 +2,17 @@ import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import {
+  attachScaProbeSearch,
+  attachScaUsageExcerpts,
+  colonyMemoryApplies,
   ColonyDb,
+  createProbeCorpusProvider,
+  createProjectSourceReader,
   deriveDowngradedConfidence,
   deriveFromLearning,
   estimateCostUsd,
   FindingSchema,
+  isScaProbeEligible,
   formatMemberRationaleTag,
   groupPendingFindings,
   loadAgentsConfig,
@@ -35,6 +41,7 @@ import {
   RemediationAgent,
   resolveApiKeyFromEnv,
   runAgent,
+  ScaProbeAgent,
   TokenTrackingLlmClient,
   TriageAgent,
   type LlmClient,
@@ -550,6 +557,15 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
     }
 
     const triageAgent = new TriageAgent();
+    // v0.3.24 A2 (D4): lineas de uso de los paquetes SCA, leidas de los
+    // archivos importadores (cache por archivo, acotado a la raiz). Solo
+    // van al prompt del Triage Agent; el hallazgo persistido no cambia.
+    const readProjectSource = createProjectSourceReader(projectRoot);
+    // v0.3.24 A2b: para dependencias directas cargadas en runtime, el modelo
+    // nombra las condiciones del advisory y SENTINEL las busca en el codigo
+    // fuente (no tests) del alcance del lockfile. Corpus perezoso y en cache.
+    const scaProbeAgent = new ScaProbeAgent();
+    const probeCorpusOf = createProbeCorpusProvider(projectRoot);
     const contextAgent = new ContextAgent();
     const remediationAgent = new RemediationAgent();
     const verdicts: TriageVerdictRecord[] = [];
@@ -588,6 +604,36 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
         latencyMs: obs.latencyMs,
         createdAt: new Date().toISOString(),
       });
+    };
+    // v0.3.24 A2b: planifica (1 llamada LLM extra, contabilizada como triage)
+    // y ejecuta la busqueda de condiciones del advisory. Si el plan falla
+    // (p.ej. un provider que fuerza el schema del veredicto), el hallazgo
+    // sigue sin busqueda: el guard D3 impide entonces descartarlo.
+    const withScaProbeSearch = async (finding: Finding): Promise<Finding> => {
+      try {
+        const plan = await runAgent(scaProbeAgent, finding, clients.triage);
+        drainObservation(triageWrapper, 'triage', finding.fingerprint);
+        if (plan.probes.length === 0) {
+          console.log(`    feature search: no project-side condition for ${finding.ruleId}`);
+          return finding;
+        }
+        const searched = attachScaProbeSearch(finding, plan.probes, probeCorpusOf);
+        const search = searched.sca?.probeSearch;
+        if (search !== undefined) {
+          const absent = search.probes.filter((probe) => probe.matchCount === 0).length;
+          console.log(
+            `    feature search: ${String(search.probes.length)} condition(s), ` +
+              `${String(absent)} with no occurrences in ${String(search.filesSearched)} file(s)` +
+              (search.complete ? '' : ' (incomplete)'),
+          );
+        }
+        return searched;
+      } catch (err) {
+        drainObservation(triageWrapper, 'triage', finding.fingerprint);
+        const message = err instanceof Error ? err.message : String(err);
+        console.warn(`    feature search skipped for ${finding.ruleId}: ${message}`);
+        return finding;
+      }
     };
     // Stage 4 (Context + Remediation) como closures: los usa el loop
     // principal (TP recien triados) y el backfill (TP de corridas previas
@@ -725,7 +771,10 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
     for (const finding of findingsToLLM) {
       try {
         const signature = patternSignature(finding);
-        const learned = deriveFromLearning(signature, learningRecords);
+        // v0.3.24 A3 (D2): los SCA no usan la memoria (ni leen ni aprenden):
+        // su veredicto depende del uso del paquete en este codigo, no del CVE.
+        const usesMemory = colonyMemoryApplies(finding);
+        const learned = usesMemory ? deriveFromLearning(signature, learningRecords) : undefined;
         let verdict: TriageVerdict;
         if (learned !== undefined) {
           // La colonia ya conoce este patron: se evita la llamada LLM.
@@ -744,7 +793,11 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
             breaker.recordSkip('triage');
             continue;
           }
-          verdict = await runAgent(triageAgent, finding, clients.triage);
+          let triageInput = attachScaUsageExcerpts(finding, readProjectSource);
+          if (isScaProbeEligible(triageInput)) {
+            triageInput = await withScaProbeSearch(triageInput);
+          }
+          verdict = await runAgent(triageAgent, triageInput, clients.triage);
           drainObservation(triageWrapper, 'triage', finding.fingerprint);
           breaker.recordSuccess('triage');
         }
@@ -771,7 +824,7 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
         // Aprendizaje: solo de las decisiones del LLM, nunca de un veredicto
         // derivado de la propia memoria (evita un bucle de realimentacion).
         // Y solo las clasificaciones decisivas (inconclusive no es patron).
-        if (learned === undefined) {
+        if (learned === undefined && usesMemory) {
           const learning = triageClassificationToLearning(verdict.classification);
           if (learning !== undefined) {
             learningEntries.push({ signature, classification: learning });

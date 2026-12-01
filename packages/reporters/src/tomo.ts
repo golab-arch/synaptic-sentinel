@@ -10,6 +10,8 @@ import {
   TriageVerdictSchema,
   computePriorityScore,
   groupFindingsByCorrelation,
+  isScaReachabilityUnestablished,
+  scaReachabilityEvidence,
   type ContextExplanationRecord,
   type Finding,
   type RemediationSuggestionRecord,
@@ -141,6 +143,15 @@ export const TomoFindingSchema = FindingSchema.extend({
    * downgrade. `undefined` para findings sin grupo. Aditivo backward-compat.
    */
   isGroupRepresentative: z.boolean().optional(),
+  /**
+   * v0.3.24 A4: presente solo en un SCA triado `inconclusive`. La version
+   * instalada esta en el rango afectado, pero no se establecio si el codigo
+   * vulnerable se ejecuta. `evidence` resume, sin LLM, como el proyecto carga
+   * el paquete. Solo de display: `triage` conserva clasificacion y confianza.
+   */
+  scaReachability: z
+    .object({ status: z.literal('not_established'), evidence: z.string().min(1) })
+    .optional(),
 });
 
 /** Hallazgo del tomo (Finding + triage opcional). */
@@ -303,6 +314,14 @@ export function buildTomo(
       ...(verdict?.groupId !== undefined ? { groupId: verdict.groupId } : {}),
       ...(verdict?.isGroupRepresentative !== undefined
         ? { isGroupRepresentative: verdict.isGroupRepresentative }
+        : {}),
+      ...(isScaReachabilityUnestablished(finding.category, verdict?.classification)
+        ? {
+            scaReachability: {
+              status: 'not_established' as const,
+              evidence: scaReachabilityEvidence(finding),
+            },
+          }
         : {}),
       ...(explanation !== undefined
         ? {

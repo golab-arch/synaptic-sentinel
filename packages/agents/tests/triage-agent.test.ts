@@ -8,7 +8,11 @@ import {
   TRIAGE_CLASSIFICATIONS,
   TriageAgent,
   formatDataflowTrace,
+  formatScaEvidence,
   guardAgainstFabricatedDismissals,
+  guardScaFalsePositiveWithoutUsage,
+  MAX_PROBE_DISMISSAL_CONFIDENCE,
+  scaHasNoProductionLoad,
 } from '../src/triage-agent.js';
 import type { TriageVerdict } from '../src/triage-agent.js';
 import type { DataflowTrace } from '@synaptic-sentinel/core';
@@ -546,5 +550,327 @@ describe('formatDataflowTrace + buildPrompt dataflow section — DG-112 A Step 3
     const prompt = new TriageAgent({ currentDate: FIXED_DATE }).buildPrompt(makeFinding() as never);
     expect(prompt.user).not.toContain('Dataflow trace');
     expect(prompt.user).not.toContain('Source:');
+  });
+});
+
+/** Hallazgo SCA con evidencia A1/A2 (estilo SAAS). */
+function makeScaFinding(sca: Record<string, unknown> = {}): Record<string, unknown> {
+  return makeFinding({
+    scoutId: 'trivy',
+    category: 'SCA',
+    ruleId: 'CVE-2026-33806',
+    title: 'fastify: Schema validation bypass via malformed Content-Type header',
+    message: 'fastify 5.8.2 is vulnerable (CVE-2026-33806); fixed in 5.8.5.',
+    location: { path: 'package-lock.json', startLine: 1 },
+    complianceRefs: ['CVE-2026-33806', 'CWE-1287'],
+    sca: {
+      packageName: 'fastify',
+      installedVersion: '5.8.2',
+      fixVersions: ['5.8.5'],
+      packageManager: 'npm',
+      advisoryDescription: 'Applications using schema.body.content can have validation bypassed.',
+      dependencyContext: {
+        directness: 'direct',
+        pinnedBy: [],
+        hasSiblingFixedCopy: false,
+        introducedBy: [],
+      },
+      usage: {
+        importerCount: 3,
+        runtimeImporterCount: 1,
+        importers: [
+          {
+            path: 'src/api/server.ts',
+            role: 'library',
+            trustBoundary: 'public-entry',
+            excerpt: [
+              { line: 5, text: "import Fastify from 'fastify';" },
+              { line: 32, text: 'const server = Fastify({' },
+            ],
+          },
+          { path: 'src/api/routes/a.ts', trustBoundary: 'public-entry', typeOnly: true },
+        ],
+        viaIntroducers: [],
+      },
+      ...sca,
+    },
+  });
+}
+
+describe('formatScaEvidence + prompt SCA (v0.3.24 A2)', () => {
+  it('dependencia directa: paquete, CWE, advisory, camino y uso runtime/type-only con lineas', () => {
+    const out = formatScaEvidence(makeScaFinding() as never);
+    expect(out).toContain('Dependency evidence');
+    expect(out).toContain('- Package: fastify 5.8.2 (npm); fixed in 5.8.5');
+    expect(out).toContain('- Weakness: CWE-1287');
+    expect(out).not.toContain('CVE-2026-33806, CWE');
+    expect(out).toContain('- Advisory: Applications using schema.body.content');
+    expect(out).toContain('- Dependency path: direct dependency of the project.');
+    expect(out).toContain(
+      '- Direct usage of fastify: 3 project file(s) import it; 1 load it at runtime, 2 only as types',
+    );
+    expect(out).toContain('  · src/api/server.ts [public-entry, role library]');
+    expect(out).toContain("      L5: import Fastify from 'fastify';");
+    expect(out).toContain(
+      '  · src/api/routes/a.ts [public-entry] (type-only import: not loaded at runtime)',
+    );
+    expect(out).toContain('  · … (+1 more file(s))');
+  });
+
+  it('transitiva: introductor y su uso', () => {
+    const out = formatScaEvidence(
+      makeScaFinding({
+        packageName: 'node-forge',
+        dependencyContext: {
+          directness: 'indirect',
+          pinnedBy: [],
+          hasSiblingFixedCopy: false,
+          introducedBy: ['firebase-admin@13.7.0'],
+        },
+        usage: {
+          importerCount: 0,
+          runtimeImporterCount: 0,
+          importers: [],
+          viaIntroducers: [
+            {
+              packageName: 'firebase-admin',
+              importerCount: 1,
+              runtimeImporterCount: 1,
+              importers: [{ path: 'src/storage/db.ts' }],
+            },
+          ],
+        },
+      }) as never,
+    );
+    expect(out).toContain(
+      '- Dependency path: transitive, introduced by the direct dependency firebase-admin@13.7.0.',
+    );
+    expect(out).toContain('- Direct usage of node-forge: no project file imports it.');
+    expect(out).toContain(
+      '- Usage of the introducing dependency firebase-admin: 1 project file(s) import it; 1 load it at runtime.',
+    );
+    expect(out).toContain('  · src/storage/db.ts');
+  });
+
+  it('sin usage: lo declara "not analyzed"; datos pre-A2 sin runtimeImporterCount', () => {
+    const notAnalyzed = formatScaEvidence(makeScaFinding({ usage: undefined }) as never);
+    expect(notAnalyzed).toContain('- Project usage: not analyzed');
+    const preA2 = formatScaEvidence(
+      makeScaFinding({ usage: { importerCount: 2, importers: [], viaIntroducers: [] } }) as never,
+    );
+    expect(preA2).toContain('- Direct usage of fastify: 2 project file(s) import it.');
+  });
+
+  it('no-SCA: vacio; el prompt SAST no trae la seccion', () => {
+    expect(formatScaEvidence(makeFinding() as never)).toBe('');
+    const prompt = new TriageAgent({ currentDate: FIXED_DATE }).buildPrompt(makeFinding() as never);
+    expect(prompt.user).not.toContain('Dependency evidence');
+  });
+
+  it('el prompt SCA incluye la seccion y el system prompt las reglas SCA', () => {
+    const prompt = new TriageAgent({ currentDate: FIXED_DATE }).buildPrompt(
+      makeScaFinding() as never,
+    );
+    expect(prompt.user).toContain('Dependency evidence');
+    expect(prompt.system).toContain('Dependency (SCA) findings:');
+    expect(prompt.system).toContain('type-only imports are erased at compile time');
+    expect(prompt.system).toContain('cite the dependency path and the usage evidence');
+  });
+});
+
+/** Busqueda de condiciones (A2b) con un resultado por condicion. */
+function probeSearch(matchCounts: readonly number[], complete = true): Record<string, unknown> {
+  return {
+    filesSearched: 165,
+    complete,
+    probes: matchCounts.map((matchCount, i) => ({
+      condition: `condition ${String(i)}`,
+      terms: [`term${String(i)}`],
+      matchCount,
+      fileCount: matchCount > 0 ? 1 : 0,
+      samples:
+        matchCount > 0
+          ? [{ path: 'src/api/routes/a.ts', line: 7, text: `term${String(i)}: 1` }]
+          : [],
+    })),
+  };
+}
+
+describe('formatScaEvidence: busqueda de condiciones (v0.3.24 A2b)', () => {
+  it('lista cada condicion; cero → "no occurrences"; con ocurrencias → lineas', () => {
+    const out = formatScaEvidence(makeScaFinding({ probeSearch: probeSearch([0, 2]) }) as never);
+    expect(out).toContain(
+      "- Feature search (SENTINEL searched 165 non-test source file(s) in this lockfile's scope",
+    );
+    expect(out).toContain('  · condition 0 [term0]: no occurrences.');
+    expect(out).toContain('  · condition 1 [term1]: 2 line(s) in 1 file(s), e.g.');
+    expect(out).toContain('      src/api/routes/a.ts:L7: term1: 1');
+    expect(out).not.toContain('INCOMPLETE');
+  });
+
+  it('busqueda incompleta: lo advierte', () => {
+    const out = formatScaEvidence(
+      makeScaFinding({ probeSearch: probeSearch([0], false) }) as never,
+    );
+    expect(out).toContain('INCOMPLETE');
+    expect(out).toContain('no occurrences does not prove absence');
+  });
+
+  it('sin busqueda: no hay seccion; el system prompt explica cuando permite descartar', () => {
+    expect(formatScaEvidence(makeScaFinding() as never)).not.toContain('Feature search');
+    const prompt = new TriageAgent({ currentDate: FIXED_DATE }).buildPrompt(
+      makeScaFinding() as never,
+    );
+    expect(prompt.system).toContain('"Feature search" found no occurrence');
+    expect(prompt.system).toContain('Occurrences found by the search do not prove');
+  });
+});
+
+describe('scaHasNoProductionLoad (v0.3.24 A2b)', () => {
+  const scaOf = (sca: Record<string, unknown>): never =>
+    (makeScaFinding(sca) as { sca: never }).sca;
+  const usage = (importers: Record<string, unknown>[]): Record<string, unknown> => ({
+    importerCount: importers.length,
+    runtimeImporterCount: importers.filter((f) => f['typeOnly'] !== true).length,
+    importers,
+    viaIntroducers: [],
+  });
+
+  it('directa: solo type-only o tests → true; produccion en runtime → false', () => {
+    expect(
+      scaHasNoProductionLoad(scaOf({ usage: usage([{ path: 'a.ts', typeOnly: true }]) })),
+    ).toBe(true);
+    expect(
+      scaHasNoProductionLoad(
+        scaOf({ usage: usage([{ path: 't/a.test.ts', trustBoundary: 'test-fixture' }]) }),
+      ),
+    ).toBe(true);
+    expect(scaHasNoProductionLoad(scaOf({ usage: usage([{ path: 'src/server.ts' }]) }))).toBe(
+      false,
+    );
+  });
+
+  it('muestra recortada: usa el conteo runtime (conservador)', () => {
+    // makeScaFinding: 3 importadores, 2 listados, 1 runtime.
+    expect(scaHasNoProductionLoad(scaOf({}))).toBe(false);
+  });
+
+  it('transitiva: introductores sin carga → true; uno con carga o sin introductores → false', () => {
+    const transitive = (viaIntroducers: unknown[], introducedBy: string[]): never =>
+      scaOf({
+        packageName: 'node-forge',
+        dependencyContext: {
+          directness: 'indirect',
+          pinnedBy: [],
+          hasSiblingFixedCopy: false,
+          introducedBy,
+        },
+        usage: { importerCount: 0, runtimeImporterCount: 0, importers: [], viaIntroducers },
+      });
+    const via = (runtime: number): Record<string, unknown> => ({
+      packageName: 'firebase-admin',
+      importerCount: 1,
+      runtimeImporterCount: runtime,
+      importers: [{ path: 'src/db.ts', ...(runtime === 0 ? { typeOnly: true } : {}) }],
+    });
+    const intro = ['firebase-admin@13.7.0'];
+    expect(scaHasNoProductionLoad(transitive([via(0)], intro))).toBe(true);
+    expect(scaHasNoProductionLoad(transitive([via(1)], intro))).toBe(false);
+    expect(scaHasNoProductionLoad(transitive([], []))).toBe(false);
+  });
+});
+
+describe('guardScaFalsePositiveWithoutUsage (v0.3.24 A2 D3 + A2b)', () => {
+  const fp: TriageVerdict = {
+    classification: 'false_positive',
+    confidence: 0.95,
+    rationale: 'The package does not seem to be used.',
+  };
+
+  it('SCA FP sin usage → inconclusive con el rationale original', () => {
+    const out = guardScaFalsePositiveWithoutUsage(
+      fp,
+      makeScaFinding({ usage: undefined }) as never,
+    );
+    expect(out.classification).toBe('inconclusive');
+    expect(out.confidence).toBe(0.5);
+    expect(out.rationale).toContain('usage of this package was not analyzed');
+    expect(out.rationale).toContain('does not seem to be used');
+  });
+
+  it('SCA FP de un paquete cargado en runtime, sin busqueda → inconclusive', () => {
+    const out = guardScaFalsePositiveWithoutUsage(fp, makeScaFinding() as never);
+    expect(out.classification).toBe('inconclusive');
+    expect(out.rationale).toContain('no complete feature search found a condition');
+  });
+
+  it('busqueda completa con una condicion en cero → FP, confianza recortada', () => {
+    const out = guardScaFalsePositiveWithoutUsage(
+      fp,
+      makeScaFinding({ probeSearch: probeSearch([3, 0]) }) as never,
+    );
+    expect(out.classification).toBe('false_positive');
+    expect(out.confidence).toBe(MAX_PROBE_DISMISSAL_CONFIDENCE);
+    const low: TriageVerdict = { ...fp, confidence: 0.6 };
+    expect(
+      guardScaFalsePositiveWithoutUsage(
+        low,
+        makeScaFinding({ probeSearch: probeSearch([0]) }) as never,
+      ),
+    ).toBe(low);
+  });
+
+  it('busqueda incompleta, o todas las condiciones con ocurrencias → inconclusive', () => {
+    for (const search of [probeSearch([0], false), probeSearch([1, 2])]) {
+      const out = guardScaFalsePositiveWithoutUsage(
+        fp,
+        makeScaFinding({ probeSearch: search }) as never,
+      );
+      expect(out.classification).toBe('inconclusive');
+    }
+  });
+
+  it('sin carga de produccion (solo type-only): el FP se respeta sin busqueda', () => {
+    const typeOnly = makeScaFinding({
+      usage: {
+        importerCount: 1,
+        runtimeImporterCount: 0,
+        importers: [{ path: 'src/api/routes/a.ts', typeOnly: true }],
+        viaIntroducers: [],
+      },
+    });
+    expect(guardScaFalsePositiveWithoutUsage(fp, typeOnly as never)).toBe(fp);
+  });
+
+  it('TP/INC no se tocan; no-SCA no se toca', () => {
+    const tp: TriageVerdict = { ...fp, classification: 'true_positive' };
+    expect(
+      guardScaFalsePositiveWithoutUsage(tp, makeScaFinding({ usage: undefined }) as never),
+    ).toBe(tp);
+    const inc: TriageVerdict = { ...fp, classification: 'inconclusive' };
+    expect(guardScaFalsePositiveWithoutUsage(inc, makeScaFinding() as never)).toBe(inc);
+    expect(guardScaFalsePositiveWithoutUsage(fp, makeFinding() as never)).toBe(fp);
+    expect(guardScaFalsePositiveWithoutUsage(fp, undefined)).toBe(fp);
+  });
+
+  it('end-to-end via runAgent: sin usage → INC; runtime sin busqueda → INC; condicion ausente → FP', async () => {
+    const llm: LlmClient = {
+      complete: () =>
+        Promise.resolve(
+          '{"rationale":"The feature search found no schema in any source file, so schema.body.content is not used.","classification":"false_positive","confidence":0.7}',
+        ),
+    };
+    const agent = new TriageAgent({ currentDate: FIXED_DATE });
+    const without = await runAgent(agent, makeScaFinding({ usage: undefined }) as never, llm);
+    expect(without.classification).toBe('inconclusive');
+    const noSearch = await runAgent(agent, makeScaFinding() as never, llm);
+    expect(noSearch.classification).toBe('inconclusive');
+    const searched = await runAgent(
+      agent,
+      makeScaFinding({ probeSearch: probeSearch([0]) }) as never,
+      llm,
+    );
+    expect(searched.classification).toBe('false_positive');
+    expect(searched.confidence).toBe(0.7);
   });
 });

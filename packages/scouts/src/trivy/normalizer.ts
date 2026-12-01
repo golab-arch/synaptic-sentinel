@@ -127,7 +127,55 @@ function computeDependencyContext(
     directness,
     pinnedBy: [...new Set(pinnedBy)],
     hasSiblingFixedCopy,
+    introducedBy: directness === 'direct' ? [] : findDirectIntroducers(pkg, index),
   };
+}
+
+/** Tope de packages visitados al buscar introductores (grafos patologicos). */
+const MAX_INTRODUCER_VISITS = 5000;
+/** Tope de introductores reportados por hallazgo. */
+const MAX_INTRODUCERS = 10;
+
+/**
+ * v0.3.24 A1: dependencias DIRECTAS que introducen `pkg` — recorrido en
+ * anchura por el grafo inverso (`parentsByDep`) hasta packages con
+ * `Relationship: 'direct'`. No se sigue mas alla de una directa (su propio
+ * padre es el proyecto). Resultado ordenado para determinismo.
+ */
+function findDirectIntroducers(pkg: TrivyPackage, index: PackageIndex): string[] {
+  if (pkg.ID === undefined || pkg.ID === '') return [];
+  const introducers = new Set<string>();
+  const visited = new Set<string>([pkg.ID]);
+  const queue: string[] = [pkg.ID];
+  while (queue.length > 0 && visited.size <= MAX_INTRODUCER_VISITS) {
+    const current = queue.shift() as string;
+    for (const parentId of index.parentsByDep.get(current) ?? []) {
+      if (visited.has(parentId)) continue;
+      visited.add(parentId);
+      if (index.byId.get(parentId)?.Relationship === 'direct') {
+        introducers.add(parentId);
+        continue;
+      }
+      queue.push(parentId);
+    }
+  }
+  return [...introducers].sort().slice(0, MAX_INTRODUCERS);
+}
+
+/** Largo maximo de la descripcion del advisory guardada en el hallazgo. */
+export const MAX_ADVISORY_DESCRIPTION_CHARS = 1200;
+
+/**
+ * v0.3.24 A1: normaliza la `Description` de Trivy — colapsa espacios y la
+ * recorta a {@link MAX_ADVISORY_DESCRIPTION_CHARS} (con `…`). `undefined`
+ * si viene vacia.
+ */
+export function normalizeAdvisoryDescription(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const text = raw.replace(/\s+/g, ' ').trim();
+  if (text.length === 0) return undefined;
+  if (text.length <= MAX_ADVISORY_DESCRIPTION_CHARS) return text;
+  return `${text.slice(0, MAX_ADVISORY_DESCRIPTION_CHARS - 1)}…`;
 }
 
 /**
@@ -200,12 +248,14 @@ export function normalizeTrivyOutput(output: TrivyOutput, ctx: TrivyNormalizeCon
       // para detectar el caso prismjs (nested-pineada bajo refractor).
       const fixVersions = parseTrivyFixedVersion(vuln.FixedVersion);
       const dependencyContext = computeDependencyContext(vuln, fixVersions, packageIndex);
+      const advisoryDescription = normalizeAdvisoryDescription(vuln.Description);
       const sca: ScaMetadata = {
         packageName: vuln.PkgName,
         installedVersion: vuln.InstalledVersion,
         fixVersions,
         ...(result.Type !== undefined && result.Type !== '' ? { packageManager: result.Type } : {}),
         ...(dependencyContext !== undefined ? { dependencyContext } : {}),
+        ...(advisoryDescription !== undefined ? { advisoryDescription } : {}),
       };
       const finding = {
         id: newId(),

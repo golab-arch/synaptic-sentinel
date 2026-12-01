@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import type { ExtensionFinding } from './tomo.js';
+import { SCA_UNESTABLISHED_LABEL, type ExtensionFinding } from './tomo.js';
 
 /** Nivel de diagnostico, agnostico de la API de VSCode. */
 export type DiagnosticLevel = 'error' | 'warning' | 'info';
@@ -48,8 +48,14 @@ export function findingToDiagnosticInput(finding: ExtensionFinding): DiagnosticI
   const loc = finding.location;
   const startColumn = loc.startColumn ?? 1;
   const lifecycle = finding.lifecycleState !== 'new' ? ` (${finding.lifecycleState})` : '';
-  const triage =
-    finding.triage !== undefined ? ` [triage: ${triageLabel(finding.triage.classification)}]` : '';
+  // v0.3.24 A4: un SCA inconcluso se etiqueta como afectado.
+  const label =
+    finding.scaReachability !== undefined
+      ? SCA_UNESTABLISHED_LABEL.toLowerCase()
+      : finding.triage !== undefined
+        ? triageLabel(finding.triage.classification)
+        : undefined;
+  const triage = label !== undefined ? ` [triage: ${label}]` : '';
   return {
     path: loc.path,
     startLine: loc.startLine,
@@ -79,7 +85,17 @@ export function findingHoverMarkdown(finding: ExtensionFinding): string {
       `Rule: \`${finding.ruleId}\``,
   ];
   const triage = finding.triage;
-  if (triage !== undefined) {
+  const reachability = finding.scaReachability;
+  if (triage !== undefined && reachability !== undefined) {
+    // v0.3.24 A4: SCA inconcluso → afectado sin alcanzabilidad establecida,
+    // con la evidencia de uso y sin la confianza del LLM.
+    lines.push(
+      '',
+      `**Triage:** ${SCA_UNESTABLISHED_LABEL.toLowerCase()} — ${triage.rationale}`,
+      '',
+      `Evidence: ${reachability.evidence}`,
+    );
+  } else if (triage !== undefined) {
     lines.push(
       '',
       `**Triage:** ${triageLabel(triage.classification)} ` +

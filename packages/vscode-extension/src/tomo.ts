@@ -118,7 +118,21 @@ const ExtensionFindingSchema = z.object({
    * a severity-only render si no esta presente).
    */
   priorityScore: PriorityScoreSchema.optional(),
+  /**
+   * v0.3.24 A4: presente solo en un SCA triado `inconclusive` — afectado,
+   * alcanzabilidad no establecida. `evidence` la arma la CLI sin LLM. La UI
+   * muestra {@link SCA_UNESTABLISHED_LABEL} y la evidencia, sin la confianza.
+   */
+  scaReachability: z
+    .object({ status: z.literal('not_established'), evidence: z.string().min(1) })
+    .optional(),
 });
+
+/**
+ * v0.3.24 A4: etiqueta de un SCA inconcluso. Replica `SCA_UNESTABLISHED_LABEL`
+ * del core (la frontera CLI↔extension impide importarlo).
+ */
+export const SCA_UNESTABLISHED_LABEL = 'Affected · reachability not established';
 
 /**
  * Schema minimo del tomo exportado por la CLI.

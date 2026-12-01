@@ -10,6 +10,7 @@ import {
   resolveCrossFileSignatures,
   type InteractionGraphNode,
 } from './interaction-graph.js';
+import { attachScaUsage, buildImportIndex, findLockfileDirs } from './sca-usage.js';
 
 /**
  * Presupuesto de tiempo por defecto para un scout: 5 minutos. Es un
@@ -291,7 +292,7 @@ export class Coordinator {
       }
     }
 
-    const rawFindings: Finding[] = rawFindingsPreGraph.map((finding) => {
+    const graphEnrichedFindings: Finding[] = rawFindingsPreGraph.map((finding) => {
       const node = interactionGraph.get(finding.location.path);
       if (node === undefined) return finding;
       // DG-123.0.1: emit per-finding enrichment event antes del spread.
@@ -330,6 +331,35 @@ export class Coordinator {
           : {}),
       };
     });
+
+    // v0.3.24 A1 — evidencia de uso SCA: cruza cada paquete vulnerable (y
+    // las dependencias directas que lo introducen) con los bare imports del
+    // graph, acotado al lockfile del hallazgo. Sin graph no se calcula: el
+    // hallazgo queda "sin analizar" (usage undefined), nunca "0 usos".
+    let rawFindings: Finding[] = graphEnrichedFindings;
+    if (graphBuildOk && interactionGraph.size > 0) {
+      try {
+        const scaLockfileDirs = graphEnrichedFindings
+          .filter((f) => f.category === 'SCA')
+          .map((f) => {
+            const slash = f.location.path.lastIndexOf('/');
+            return slash < 0 ? '' : f.location.path.slice(0, slash);
+          });
+        const lockfileDirs = [
+          ...new Set([
+            ...findLockfileDirs(options.rootPath, interactionGraph.keys()),
+            ...scaLockfileDirs,
+          ]),
+        ];
+        rawFindings = attachScaUsage(
+          graphEnrichedFindings,
+          buildImportIndex(interactionGraph, lockfileDirs),
+        );
+      } catch {
+        // Best-effort: la evidencia SCA nunca rompe el scan.
+        rawFindings = graphEnrichedFindings;
+      }
+    }
 
     // Stage 2 — dedup por fingerprint, supresion de falsos positivos
     // conocidos y clasificacion del ciclo de vida.

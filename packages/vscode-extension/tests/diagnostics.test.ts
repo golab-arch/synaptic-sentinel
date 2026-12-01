@@ -80,6 +80,30 @@ describe('findingToDiagnosticInput', () => {
   });
 });
 
+describe('v0.3.24 A4: SCA inconcluso en diagnostics', () => {
+  const scaInc = makeFinding({
+    category: 'SCA',
+    triage: { classification: 'inconclusive', confidence: 0.97, rationale: 'sca-r' },
+    scaReachability: {
+      status: 'not_established',
+      evidence: 'Direct dependency, loaded at runtime by 2 file(s).',
+    },
+  });
+
+  it('el mensaje lo etiqueta como afectado', () => {
+    expect(findingToDiagnosticInput(scaInc).message).toContain(
+      '[triage: affected · reachability not established]',
+    );
+  });
+
+  it('el hover muestra la evidencia y no la confianza', () => {
+    const md = findingHoverMarkdown(scaInc);
+    expect(md).toContain('**Triage:** affected · reachability not established — sca-r');
+    expect(md).toContain('Evidence: Direct dependency, loaded at runtime by 2 file(s).');
+    expect(md).not.toContain('confidence');
+  });
+});
+
 describe('findingHoverMarkdown', () => {
   it('incluye titulo, severidad, categoria y regla del hallazgo', () => {
     const md = findingHoverMarkdown(makeFinding());

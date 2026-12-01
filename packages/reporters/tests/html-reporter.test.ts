@@ -98,6 +98,83 @@ describe('renderTomoHtml', () => {
     expect(html).toContain('By triage');
   });
 
+  it('v0.3.24 A4: un SCA inconclusive se muestra como afectado, con evidencia y sin confianza', () => {
+    const sca = makeFinding({
+      fingerprint: 'fp-sca',
+      category: 'SCA',
+      scoutId: 'trivy',
+      ruleId: 'CVE-2026-1',
+      location: { path: 'package-lock.json', startLine: 1 },
+      sca: {
+        packageName: 'fastify',
+        installedVersion: '5.8.2',
+        fixVersions: ['5.8.5'],
+        dependencyContext: { directness: 'direct' },
+        usage: {
+          importerCount: 1,
+          runtimeImporterCount: 1,
+          importers: [{ path: 'src/api/server.ts' }],
+        },
+      },
+    });
+    const sast = makeFinding({ fingerprint: 'fp-sast' });
+    const verdict = (fingerprint: string, classification: string) => ({
+      id: randomUUID(),
+      scanId: 'scan-1',
+      fingerprint,
+      classification,
+      confidence: 0.97,
+      rationale: `rationale ${fingerprint}`,
+      agentId: 'triage',
+      createdAt: '2026-05-21T00:00:00.000Z',
+    });
+    const tomo = buildTomo(makeOutcome(), [sca, sast], meta, {
+      triageVerdicts: [verdict('fp-sca', 'inconclusive'), verdict('fp-sast', 'inconclusive')],
+    });
+
+    // Tomo/JSON: la clasificacion y la confianza persistidas no cambian.
+    const scaTomo = tomo.findings.find((f) => f.fingerprint === 'fp-sca');
+    expect(scaTomo?.triage).toMatchObject({ classification: 'inconclusive', confidence: 0.97 });
+    expect(scaTomo?.scaReachability).toEqual({
+      status: 'not_established',
+      evidence: 'Direct dependency, loaded at runtime by 1 file(s) (e.g. src/api/server.ts).',
+    });
+    expect(tomo.findings.find((f) => f.fingerprint === 'fp-sast')?.scaReachability).toBeUndefined();
+
+    const html = renderTomoHtml(tomo);
+    expect(html).toContain('Affected · reachability not established</span> — rationale fp-sca');
+    expect(html).toContain(
+      '<strong>Evidence:</strong> Direct dependency, loaded at runtime by 1 file(s)',
+    );
+    // El SAST inconcluso conserva su etiqueta y su confianza; el SCA no muestra la suya.
+    expect(html).toContain('Triage: inconclusive</span> (confidence 0.97) — rationale fp-sast');
+    expect(html.match(/confidence 0\.97/g)).toHaveLength(1);
+  });
+
+  it('v0.3.24 A4: un SCA false_positive no lleva la presentacion de alcanzabilidad', () => {
+    const sca = makeFinding({
+      fingerprint: 'fp-sca-fp',
+      category: 'SCA',
+      sca: { packageName: 'fastify', installedVersion: '5.8.2' },
+    });
+    const tomo = buildTomo(makeOutcome(), [sca], meta, {
+      triageVerdicts: [
+        {
+          id: randomUUID(),
+          scanId: 'scan-1',
+          fingerprint: 'fp-sca-fp',
+          classification: 'false_positive',
+          confidence: 0.8,
+          rationale: 'condition absent',
+          agentId: 'triage',
+          createdAt: '2026-05-21T00:00:00.000Z',
+        },
+      ],
+    });
+    expect(tomo.findings[0]?.scaReachability).toBeUndefined();
+    expect(renderTomoHtml(tomo)).toContain('Triage: false positive</span> (confidence 0.80)');
+  });
+
   it('renderiza la explicacion de contexto cuando el hallazgo fue explicado', () => {
     const finding = makeFinding({ fingerprint: 'fp-c' });
     const explanation = {

@@ -131,6 +131,14 @@ export const FileContextSchema = z.object({
    */
   bareImports: z.array(z.string()).default([]),
   /**
+   * v0.3.24 A2 (SCA evidence): subconjunto de `bareImports` que este archivo
+   * importa SOLO como tipos (`import type { X } from 'pkg'` o
+   * `import { type X } from 'pkg'`). TypeScript borra esos imports al
+   * compilar: el archivo no carga el paquete en runtime. Un specifier con al
+   * menos un import de valor (o un `require`) no esta aca.
+   */
+  typeOnlyBareImports: z.array(z.string()).default([]),
+  /**
    * DG-127 A (Cycle 113 FASE II): mapping de symbol name importado → archivo
    * source (resuelto). Ejemplo: para `import { execute } from '../services/agent-loop.js'`
    * → `{ name: 'execute', fromFile: 'src/services/agent-loop.ts' }`. Habilita
@@ -345,11 +353,24 @@ export function detectLanguage(filePath: string): SupportedLanguage | null {
   return null;
 }
 
+/** Opciones de {@link collectSourceFiles}. */
+export interface CollectSourceFilesOptions {
+  /** Tope de tamano por archivo (default {@link MAX_FILE_BYTES}). */
+  readonly maxFileBytes?: number;
+  /** Si se pasa, recibe las rutas de archivos soportados que excedian el tope. */
+  readonly oversized?: string[];
+}
+
 /**
  * Walk sync del workspace collectando archivos parseables (skipeando
- * SKIP_SEGMENTS + hidden dirs + files > MAX_FILE_BYTES).
+ * SKIP_SEGMENTS + hidden dirs + files > tope). Devuelve rutas absolutas.
+ * v0.3.24 A2b: exportada para la busqueda de condiciones SCA.
  */
-function collectSourceFiles(rootPath: string): string[] {
+export function collectSourceFiles(
+  rootPath: string,
+  options: CollectSourceFilesOptions = {},
+): string[] {
+  const maxFileBytes = options.maxFileBytes ?? MAX_FILE_BYTES;
   const found: string[] = [];
   const pending: string[] = [rootPath];
   while (pending.length > 0) {
@@ -375,8 +396,12 @@ function collectSourceFiles(rootPath: string): string[] {
       if (stats.isDirectory()) {
         pending.push(full);
       } else if (stats.isFile()) {
-        if (stats.size > MAX_FILE_BYTES) continue;
-        if (detectLanguage(full) !== null) found.push(full);
+        if (detectLanguage(full) === null) continue;
+        if (stats.size > maxFileBytes) {
+          options.oversized?.push(full);
+          continue;
+        }
+        found.push(full);
       }
     }
   }
@@ -482,6 +507,36 @@ interface JsImportSpec {
    * - `require('A')` → []
    */
   localNames: string[];
+  /**
+   * v0.3.24 A2: `true` si el import es solo de tipos (`import type ...` o
+   * todos los specifiers con modificador `type`). Se borra al compilar.
+   */
+  typeOnly?: boolean;
+}
+
+/**
+ * v0.3.24 A2: `true` si el texto de un `import_statement` importa solo
+ * tipos: `import type { A } from 'x'`, `import type D from 'x'`, o
+ * `import { type A, type B } from 'x'`. Un side-effect import (`import 'x'`),
+ * un default/namespace de valor, o cualquier specifier sin `type` → `false`.
+ * Funcion pura testeable.
+ */
+export function isTypeOnlyImportText(statementText: string): boolean {
+  const text = statementText.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+  const match = /^\s*import\s+([\s\S]*?)\s+from\s*['"`]/.exec(text);
+  if (match === null) return false;
+  const clause = (match[1] ?? '').trim();
+  // `import type X from` / `import type { ... } from` / `import type * as N from`.
+  // Excepcion: `import type from 'x'` (default binding llamado `type`) no
+  // llega aca porque el clause seria `type` sin nada despues.
+  if (/^type\s+\S/.test(clause)) return true;
+  const named = /^\{([\s\S]*)\}$/.exec(clause);
+  if (named === null) return false;
+  const specifiers = (named[1] ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  return specifiers.length > 0 && specifiers.every((s) => /^type\s+\S/.test(s));
 }
 
 /**
@@ -505,7 +560,8 @@ function extractJsImportsRich(rootNode: any): JsImportSpec[] {
         const stripped = raw.replace(/^['"`]|['"`]$/g, '');
         if (stripped.length > 0) {
           const localNames = extractJsImportClauseNames(node);
-          specs.push({ source: stripped, localNames });
+          const typeOnly = isTypeOnlyImportText(String(node.text ?? ''));
+          specs.push({ source: stripped, localNames, ...(typeOnly ? { typeOnly } : {}) });
         }
       }
     }
@@ -1334,6 +1390,8 @@ export async function buildInteractionGraph(
      * el pass resolve más abajo.
      */
     bareImports: string[];
+    /** v0.3.24 A2: bare specifiers con al menos un import de valor/require. */
+    runtimeBareImports: Set<string>;
     /**
      * DG-127 A (Cycle 113 FASE II): symbols locales → archivo source resuelto
      * poblado en el pass resolve. Habilita cross-file signature lookup.
@@ -1389,6 +1447,7 @@ export async function buildInteractionGraph(
       language,
       richImports,
       bareImports: [],
+      runtimeBareImports: new Set(),
       importedSymbols: [],
       resolvedImports: [],
       symbols,
@@ -1412,6 +1471,7 @@ export async function buildInteractionGraph(
       if (!spec.source.startsWith('.')) {
         // Bare import — captura como informational metadata.
         bareImports.push(spec.source);
+        if (spec.typeOnly !== true) entry.runtimeBareImports.add(spec.source);
         continue;
       }
       const resolved = resolveImportPath(entry.absPath, spec.source, rootPath);
@@ -1451,6 +1511,10 @@ export async function buildInteractionGraph(
       importedBy,
       // DG-126 A R1: bareImports dedupeados + sorted para determinism.
       bareImports: [...new Set(entry.bareImports)].sort(),
+      // v0.3.24 A2: specifiers importados solo como tipos en este archivo.
+      typeOnlyBareImports: [...new Set(entry.bareImports)]
+        .filter((spec) => !entry.runtimeBareImports.has(spec))
+        .sort(),
       // DG-127 A: importedSymbols preservados en orden de aparición
       // (importantes para cross-file lookup — el prompt formatter puede
       // priorizar por orden en el snippet).

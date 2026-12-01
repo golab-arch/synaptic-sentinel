@@ -52,6 +52,20 @@ export function patternSignature(finding: Pick<Finding, 'category' | 'ruleId'>):
 }
 
 /**
+ * v0.3.24 A3 (D2): `true` si la memoria del enjambre aplica al hallazgo —
+ * pre-clasificarlo y aprender de su veredicto.
+ *
+ * Los SCA quedan fuera: el patron es `SCA:<CVE>`, pero su veredicto depende
+ * de como ESTE codigo usa el paquete (evidencia de uso, condiciones del
+ * advisory), no del CVE. El mismo CVE en otro lockfile, o tras un cambio
+ * del codigo, puede cambiar de veredicto; un patron por CVE lo ocultaria.
+ * Los registros SCA que ya existan en `learning_records` se ignoran.
+ */
+export function colonyMemoryApplies(finding: Pick<Finding, 'category'>): boolean {
+  return finding.category !== 'SCA';
+}
+
+/**
  * Mapea una clasificacion de triage a la de un learning record. Un veredicto
  * `inconclusive` no produce aprendizaje (devuelve `undefined`): solo se
  * aprende de las clasificaciones decisivas.
