@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { ColonyDb } from '../../src/colony/colony-db.js';
 import { buildFpKnownPheromone } from '../../src/types/fp-known.js';
+import { scaFingerprintSet } from '../../src/coordinator/sca-reachability.js';
 
 /** Construye un scan valido de base. */
 function makeScan(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -1183,6 +1184,57 @@ describe('ColonyDb - group metadata persistence (schema v7, DG-131 A Sub-A2)', (
     });
     expect(diffLower.reclassified).toHaveLength(1);
     expect(diffLower.reclassified[0]?.reason).toBe('confidence-delta');
+    db.close();
+  });
+
+  it('v0.3.24 A5a: entre dos SCA inconclusos el cambio de confianza no cuenta', () => {
+    const db = ColonyDb.open(':memory:');
+    const scan = makeScan();
+    db.insertScan(scan);
+    const scanId = String(scan['id']);
+    const row = (
+      fingerprint: string,
+      classification: 'inconclusive' | 'false_positive',
+      confidence: number,
+      createdAt: string,
+    ) => ({
+      id: randomUUID(),
+      scanId,
+      fingerprint,
+      classification,
+      confidence,
+      rationale: 'r',
+      providerLabel: 'openai/x',
+      agentId: 'triage' as const,
+      createdAt,
+    });
+    const before = '2026-07-01T00:00:00.000Z';
+    const after = '2026-07-02T00:00:00.000Z';
+    db.insertVerdictHistoryBatch([
+      // SCA INC 0.70 → INC 0.98: solo cambió la confianza → unchanged.
+      row('fp-sca-inc', 'inconclusive', 0.7, before),
+      row('fp-sca-inc', 'inconclusive', 0.98, after),
+      // SCA FP 0.80 → INC 0.98: cambió la clase → sigue contando.
+      row('fp-sca-class', 'false_positive', 0.8, before),
+      row('fp-sca-class', 'inconclusive', 0.98, after),
+      // SAST INC 0.70 → INC 0.98: no es SCA → sigue contando.
+      row('fp-sast-inc', 'inconclusive', 0.7, before),
+      row('fp-sast-inc', 'inconclusive', 0.98, after),
+    ]);
+    const fps = ['fp-sca-inc', 'fp-sca-class', 'fp-sast-inc'];
+    const diff = db.getVerdictDiffAgainstPrevious(fps, {
+      scaFingerprints: scaFingerprintSet([
+        { category: 'SCA', fingerprint: 'fp-sca-inc' },
+        { category: 'SCA', fingerprint: 'fp-sca-class' },
+        { category: 'SAST', fingerprint: 'fp-sast-inc' },
+      ]),
+    });
+    expect(diff.unchanged).toEqual(['fp-sca-inc']);
+    const byFp = new Map(diff.reclassified.map((r) => [r.fingerprint, r.reason]));
+    expect(byFp.get('fp-sca-class')).toBe('class-changed');
+    expect(byFp.get('fp-sast-inc')).toBe('confidence-delta');
+    // Sin la opcion, el comportamiento previo se mantiene.
+    expect(db.getVerdictDiffAgainstPrevious(fps).reclassified).toHaveLength(3);
     db.close();
   });
 

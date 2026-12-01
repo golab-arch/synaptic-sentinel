@@ -4,6 +4,7 @@ import {
   ColonyDb,
   FindingSchema,
   resolveColonyDbPath,
+  scaFingerprintSet,
   type ScanOutcome,
 } from '@synaptic-sentinel/core';
 import {
@@ -114,7 +115,9 @@ export function runShowCommand(options: ShowCommandOptions): number {
       fingerprintsForHistory,
       5,
     );
-    const diff = db.getVerdictDiffAgainstPrevious(fingerprintsForHistory);
+    const diff = db.getVerdictDiffAgainstPrevious(fingerprintsForHistory, {
+      scaFingerprints: scaFingerprintSet(findings),
+    });
     const anyDiffActivity =
       diff.newFindings.length > 0 || diff.reclassified.length > 0 || diff.unchanged.length > 0;
     // DG-132 A Sub-A2: breakdown de reclassified por reason.

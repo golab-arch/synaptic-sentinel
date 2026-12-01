@@ -562,6 +562,52 @@ describe('renderTomoWebviewHtml', () => {
   });
 });
 
+describe('renderCostCard — v0.3.24 A5c.1 (modelo sin precio)', () => {
+  const row = (providerLabel: string, estimatedCostUsd: number, priced?: boolean) => ({
+    providerLabel,
+    agentId: 'triage' as const,
+    calls: 10,
+    inputTokens: 1000,
+    outputTokens: 100,
+    estimatedCostUsd,
+    avgLatencyMs: 500,
+    ...(priced !== undefined ? { priced } : {}),
+  });
+
+  it('todo sin precio: "n/a" en la fila, "cost unknown" en el total y aviso con el modelo', () => {
+    const html = renderCostCard({
+      limit: 1,
+      rows: [row('openai/gpt-6.1-sol', 0, false)],
+      totals: { calls: 10, inputTokens: 1000, outputTokens: 100, estimatedCostUsd: 0 },
+    });
+    expect(html).toContain('<td class="num">n/a</td>');
+    expect(html).toContain('100 out · cost unknown</div>');
+    expect(html).toContain('Cost unknown for openai/gpt-6.1-sol: not in the pricing table');
+    expect(html).not.toContain('$0.0000');
+  });
+
+  it('mixto: total solo de los modelos con precio, y aviso del que falta', () => {
+    const html = renderCostCard({
+      limit: 1,
+      rows: [row('openai/gpt-6.1-sol', 0, false), row('openai/gpt-5', 0.0123, true)],
+      totals: { calls: 20, inputTokens: 2000, outputTokens: 200, estimatedCostUsd: 0.0123 },
+    });
+    expect(html).toContain('<td class="num">$0.0123</td>');
+    expect(html).toContain('200 out · $0.0123</div>');
+    expect(html).toContain('Cost unknown for openai/gpt-6.1-sol');
+  });
+
+  it('sin el campo priced (CLI anterior) se comporta como antes', () => {
+    const html = renderCostCard({
+      limit: 1,
+      rows: [row('ollama/gemma', 0)],
+      totals: { calls: 10, inputTokens: 1000, outputTokens: 100, estimatedCostUsd: 0 },
+    });
+    expect(html).toContain('<td class="num">$0.0000</td>');
+    expect(html).not.toContain('cost-unpriced"');
+  });
+});
+
 describe('renderCostCard — DG-099 A', () => {
   it('rinde el caveat "~estimated" + breakdown por (provider, agent)', () => {
     const summary: CostSummary = {
@@ -1450,6 +1496,36 @@ describe('renderTomoWebviewHtml — DG-131 A Sub-A2 (group badge)', () => {
  * Tests unit para computeDiffStatus + computeChipCounts + chip render logic
  * y AND semantics via HTML output.
  */
+describe('computeDiffStatus — v0.3.24 A5a (SCA inconcluso)', () => {
+  const v = (classification: 'inconclusive' | 'false_positive', confidence: number) => ({
+    classification,
+    confidence,
+    rationale: 'r',
+    providerLabel: 'openai/x',
+    createdAt: '2026-12-01T00:00:00.000Z',
+  });
+
+  it('entre dos SCA inconclusos, solo la confianza no reclasifica', () => {
+    const sca = makeFinding({
+      category: 'SCA',
+      previouslyVerdicts: [v('inconclusive', 0.98), v('inconclusive', 0.7)],
+    });
+    expect(computeDiffStatus(sca)).toBe('unchanged');
+  });
+
+  it('SCA que cambio de clase y SAST inconcluso siguen contando', () => {
+    const scaClass = makeFinding({
+      category: 'SCA',
+      previouslyVerdicts: [v('inconclusive', 0.98), v('false_positive', 0.8)],
+    });
+    const sast = makeFinding({
+      previouslyVerdicts: [v('inconclusive', 0.98), v('inconclusive', 0.7)],
+    });
+    expect(computeDiffStatus(scaClass)).toBe('reclassified-class');
+    expect(computeDiffStatus(sast)).toBe('reclassified-confidence');
+  });
+});
+
 describe('computeDiffStatus — DG-133 A', () => {
   it('sin previouslyVerdicts → untriaged', () => {
     expect(computeDiffStatus(makeFinding())).toBe('untriaged');

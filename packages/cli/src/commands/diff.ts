@@ -1,6 +1,11 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { ColonyDb, FindingSchema, resolveColonyDbPath } from '@synaptic-sentinel/core';
+import {
+  ColonyDb,
+  FindingSchema,
+  resolveColonyDbPath,
+  scaFingerprintSet,
+} from '@synaptic-sentinel/core';
 
 /**
  * DG-132 A Sub-A2 (Cycle 118 FASE III R22): CLI comando `diff` — export
@@ -65,6 +70,7 @@ export function runDiffCommand(options: DiffCommandOptions): number {
     const findingsByFp = new Map(findings.map((f) => [f.fingerprint, f]));
     const fingerprints = findings.map((f) => f.fingerprint);
     const diff = db.getVerdictDiffAgainstPrevious(fingerprints, {
+      scaFingerprints: scaFingerprintSet(findings),
       ...(options.confidenceDeltaThreshold !== undefined
         ? { confidenceDeltaThreshold: options.confidenceDeltaThreshold }
         : {}),

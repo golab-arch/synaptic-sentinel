@@ -43,6 +43,14 @@ Rules:
   the option key or the method name (e.g. trustProxy, trailer, schema), never
   an expression (e.g. not schema.body.content) and never the package's own
   name or import binding.
+- When the requirement is a key or setting nested inside a larger feature
+  (e.g. body.content inside a route schema, an option inside a plugin's
+  options), list the enclosing feature as its OWN separate condition with its
+  own identifier (e.g. schema), in addition to the nested one. Nested key
+  names are often common words (content, type, value) that appear all over
+  unrelated code; the enclosing feature's name usually does not. Never merge
+  them into one condition: a condition counts as met if ANY of its
+  identifiers appears.
 - Identifiers are single words: letters, digits, _, $ or -; at least 3
   characters; no dots or spaces.
 - Skip conditions that do not show in the project's source text: library

@@ -4,6 +4,92 @@ All notable changes to the SYNAPTIC Sentinel extension will be documented in thi
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.24] - 2026-12-01
+
+**Dependency (SCA) findings are now triaged with evidence from your code instead of a guess.** The scan records how your project uses each vulnerable package. The Triage Agent reads that evidence, and for direct dependencies it can search your code for the feature an advisory requires. A dependency finding can only be dismissed with deterministic evidence. A finding that stays undecided is shown as _affected, reachability not established_, with the evidence instead of a misleading confidence. The colony memory no longer pre-classifies dependency findings. A model missing from the price table now shows its cost as unknown instead of `$0.0000`. No database schema change (still v7), no configuration migration, no change to the CLI flags. **Run Scan Workspace once after upgrading**: the usage evidence is computed by the scan.
+
+### Added
+
+- **Usage evidence for dependency findings.** For npm, Yarn, pnpm and Bun lockfiles, the scan now records on each SCA finding how the project uses the vulnerable package. It is computed deterministically from the project's imports, with no LLM:
+  - whether it is a **direct** or a **transitive** dependency, and for a transitive one the **direct dependencies that introduce it** (up to 10);
+  - the source files that import it, limited to that lockfile's part of the repository (up to 10 listed; the total is counted);
+  - which of those files **load it at runtime**, as opposed to files that import only types (`import type`, erased at compile time) or tests;
+  - the advisory's description (up to 1,200 characters).
+
+  Other ecosystems (for example Python, where the import name differs from the package name) are not analyzed, rather than reporting a false "not used".
+
+- **The Triage Agent receives that evidence.** For each SCA finding, the prompt includes the package, the installed and fixed versions, the CWE, the advisory description, the dependency path and the importing files, plus up to 5 lines of actual usage from up to 3 files, read from disk at triage time. The usage lines are sent to the model only; they are not stored. The prompt asks the model to cite the path and the evidence in its rationale.
+- **Feature search for direct dependencies loaded at runtime.** Many advisories only apply when the project uses a specific feature (an option, a method, a schema keyword, a protocol). For these findings, one extra LLM call lists up to 4 conditions the project's own code must meet for the advisory to apply, each with the identifiers that code would have to contain. When a condition is a key nested inside a larger feature (for example `body.content` inside a route schema), the enclosing feature (`schema`) is listed as a condition of its own. Sentinel then searches every non-test JavaScript/TypeScript source file in the lockfile's scope for those identifiers: whole words, case-insensitive, ignoring `node_modules` and comment-only lines. The counts and sample lines go into the triage prompt. The terminal shows one line per finding: `feature search: N condition(s), M with no occurrences in F file(s)`. If a file larger than 2 MB is skipped, the search is marked incomplete.
+- **The JSON tome carries the new data** (additive fields): `sca.usage`, `sca.introducedBy` and `sca.advisoryDescription` on SCA findings. SCA findings triaged as inconclusive also get `scaReachability: { status: "not_established", evidence }`. Existing fields, including the triage `classification` and `confidence`, are unchanged; SARIF output is unchanged.
+
+### Changed
+
+- **A dependency finding can be dismissed as a false positive only with evidence.** The model's `false_positive` verdict on an SCA finding is kept only if one of these holds:
+  - the package (or, for a transitive one, every direct dependency that introduces it) is not loaded at runtime outside tests;
+  - a **complete** feature search found **no occurrence** of a condition the advisory requires. In this case the confidence is capped at 0.80.
+
+  Otherwise the verdict becomes inconclusive (confidence 0.5), with a rationale that starts with `Brain Layer guard:`. True-positive and inconclusive verdicts are not changed.
+
+- **The colony memory no longer applies to dependency findings.** It used to pre-classify an SCA finding from verdicts on the same package and CVE in earlier runs, without looking at this project's code. Dependency findings now always go to the model, and their verdicts are no longer learned. Existing SCA patterns stay in `colony.db` but are ignored. SAST, secrets and IaC findings use the memory as before. **This makes a normal triage of dependency findings cost more LLM calls than before.**
+- **An undecided dependency finding is shown as "affected · reachability not established".** The installed version _is_ in the advisory's affected range; what is not established is whether your code runs the vulnerable part. The model's confidence on such a verdict measures how sure it is that it cannot decide, and read as certainty, so it is no longer shown. Instead, one line of evidence is shown, for example `Transitive dependency, introduced by firebase-admin@13.7.0, loaded at runtime by 4 file(s) (e.g. src/storage/firestore/firestore-client.ts).` This applies to:
+  - the sidebar card;
+  - the verdict history (_Previously_);
+  - the Problems panel message and hover;
+  - the HTML report.
+
+  SAST, secrets and IaC verdicts, and dependency findings triaged as true or false positives, keep their confidence. The sidebar sections, the `INC` badge and the triage counts are unchanged.
+
+- **Confidence changes between two undecided dependency verdicts no longer count as re-classifications.** This applies to:
+  - the "Verdict changed since last scan" banner;
+  - the scan diff line (terminal and sidebar);
+  - the sidebar's `reclassified` chips;
+  - `synaptic-sentinel diff --json`.
+
+  A change of classification or provider still counts.
+
+- **A model missing from the price table shows its cost as unknown, not `$0.0000`.** This applies to the end-of-triage cost summary, `synaptic-sentinel cost-history` and the sidebar's cost card:
+  - the row shows `n/a`;
+  - the total adds up only the models that have a price, or reads `cost unknown` when none has one;
+  - a line names the models that are missing: `Cost unknown for <provider>/<model>: not in the pricing table, so not included in the total.`
+
+  Local providers (Ollama, LM Studio, vLLM) still show `$0.0000`, which is real. `cost-history --json` rows gain a `priced` boolean.
+
+### Upgrade notes
+
+- **Run Scan Workspace (or `synaptic-sentinel scan`) once.** Usage evidence is computed by the scan. Dependency findings from a scan made with an earlier version have none, so they cannot be dismissed. Their evidence line reads _"How this project uses the package was not analyzed."_
+- **Existing verdicts are kept.** `triage` skips findings that already have a verdict, including dependency verdicts the colony memory set in earlier versions. To re-evaluate them with the new evidence, use **Re-triage all** (`triage --re-triage`). It sends every finding of the scan to the model.
+- **Cost note:** dependency findings now go to the model instead of being pre-classified by the memory. Each SCA prompt is larger: on a real-world workspace, input tokens per call grew about 3.5×, while output did not change. Each direct dependency loaded at runtime adds one call for the feature search.
+
+### Known limitations
+
+- **Most transitive dependency findings stay undecided.** Deciding them would require analyzing the library's own code. Searching the project's code cannot show whether a library's internal call path is reached. The feature search applies only to direct dependencies loaded at runtime.
+- **The feature search proves absence only of what it looks for.** A feature built indirectly, for example a schema imported from a variable defined elsewhere under a different name, may not be found. That is why the search is limited to direct dependencies, a dismissal based on it is capped at 0.80 confidence, and the guard rejects a dismissal when no searched condition had zero occurrences.
+- **Model answers vary between runs.** In the validation below, the same workspace dismissed 6 of 8 eligible findings in one run and 8 of 8 in another. When the model picks a poor identifier, the finding stays undecided; it is not wrongly dismissed.
+- **The feature search plan needs a provider that can answer free-form JSON.** With Ollama the plan fails, because that client forces the triage verdict format. Findings are then triaged without a search, and the guard prevents their dismissal.
+- The importing-files sample is capped at 10. When it is truncated, the runtime count in the evidence line falls back to the total, which can include test files.
+- Group members inherit the representative's rationale even when they sit in a different lockfile. Their evidence line is their own, so the two can name different introducing dependencies.
+- The price table still reflects public list prices as of 2026-05-23. Newer models are now flagged as unpriced instead of shown as free. Sessions recorded before a model is added to the table keep a stored cost of 0.
+
+### Verification
+
+- `pnpm verify`: format check, lint, build, **1074 unit tests** (72 files), extension activation gate (10 commands, 16 subscriptions) and manifest gate (18 checks) pass.
+- `pnpm test:integration` (real scanner binaries + built CLI): 11 passed, 3 skipped (they need real LLM provider keys).
+- New tests cover:
+  - the usage analysis (importers, type-only and test imports, introducers, lockfile scope, ecosystems) and the usage excerpts;
+  - the feature search (terms, whole-word matching, comment lines, size and incomplete limits) and the plan parser;
+  - the guard's three outcomes;
+  - colony memory gating for SCA;
+  - the evidence line;
+  - the display in the sidebar, history, banner, chips, Problems panel and HTML report;
+  - the scan diff for SCA;
+  - unpriced cost formatting in the CLI and the cost card;
+  - end-to-end `triage` runs that capture the real prompt.
+- Validated on a real-world workspace: 96 findings, 95 of them SCA, all runs with the same model.
+  - **Before (v0.3.23):** 33 dependency findings were pre-classified as true positives by the colony memory, without evidence. Two of them were wrong: the project does not use the fastify features those advisories require.
+  - **After (v0.3.24):** all 8 fastify advisories were dismissed. Each cites a required feature with zero occurrences in the project's 165 source files (`schema`, `trustProxy`, `setNotFoundHandler`, `http2`/`trailer`, `$async`). Manual review of the project confirmed every one.
+  - No dependency finding outside fastify was dismissed, and no verdict was wrong on manual review.
+  - The remaining 87 dependency findings, mostly transitive, are shown as _affected · reachability not established_ with their evidence line.
+
 ## [0.3.23] - 2026-11-29
 
 **Reports you can export from the IDE, a provider panel that lists real models and validates real keys, remediation that recovers after a misconfigured agent, a sidebar you can filter, and a sturdier Brain Layer: newer OpenAI models work, Re-triage can no longer wipe your verdicts, and a provider that cannot succeed is stopped after its first failure.** No database schema change (still v7), no configuration migration, no breaking change to the CLI flags (see _Changed_ for two behaviour changes and one output change).

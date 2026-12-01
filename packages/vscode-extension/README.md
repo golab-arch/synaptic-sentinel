@@ -30,7 +30,7 @@ The Scout Layer runs five auditors in parallel, each best-in-class for its categ
 
 Three LLM agents wired into the scan flow:
 
-- **Triage Agent** — for each finding, decides _true positive_ / _false positive_ / _inconclusive_ with a confidence score and a one-sentence rationale.
+- **Triage Agent** — for each finding, decides _true positive_ / _false positive_ / _inconclusive_ with a confidence score and a one-sentence rationale. For vulnerable dependencies it works from evidence of how your code uses the package (see below).
 - **Context Agent** — for confirmed true positives, explains the exploitability chain: `entry point → propagation → sink → exposure`.
 - **Remediation Agent** — proposes a concrete fix, with a code snippet you can copy.
 
@@ -51,6 +51,27 @@ If an agent cannot succeed — a rejected API key, an account without credit, a 
 
 The model names above are examples. The **Configure Brain Layer Providers** panel lists the models each provider offers _right now_, queried live with your key (see below).
 
+### Dependency findings, triaged with evidence (new in v0.3.24)
+
+A CVE in your lockfile only matters if your code runs the vulnerable part. For npm, Yarn, pnpm and Bun projects, the scan records how your project uses each vulnerable package:
+
+- whether it is direct or transitive, and which direct dependencies introduce it;
+- which source files import it;
+- which of them load it at runtime, as opposed to type-only imports and tests.
+
+The Triage Agent gets that evidence, plus a few real usage lines.
+
+For **direct dependencies your code loads at runtime**, the agent also lists the features an advisory requires (a route `schema`, `trustProxy`, HTTP/2 `trailer`, ...). Sentinel searches all your non-test source files for them.
+
+A dependency finding is dismissed as a **false positive only with deterministic evidence**:
+
+- the package is not loaded at runtime outside tests; or
+- a required feature has **zero occurrences** in your code. Such a dismissal is capped at 0.80 confidence.
+
+Anything else stays _inconclusive_.
+
+An undecided dependency finding is shown as **Affected · reachability not established**: the installed version _is_ affected, but whether your code reaches the vulnerable part is not established. It carries one line of evidence instead of the model's confidence, for example `Transitive dependency, introduced by firebase-admin@13.7.0, loaded at runtime by 4 file(s) (e.g. src/storage/firestore/firestore-client.ts).` The upgrade target in the sidebar's _SCA grouped remediations_ and in the HTML report's upgrade plan does not depend on the verdict.
+
 ### Cost visibility — see what each session actually costs you
 
 At the end of every triage session you get a summary block:
@@ -66,7 +87,7 @@ Cost summary (~estimated — tokens are chars/4 proxy, ±15-20% vs provider usag
 
 The `synaptic-sentinel cost-history [--limit N]` sub-command shows a rollup across the last N sessions, grouped by provider+agent — useful to compare empirically (on _your_ findings, not synthetic benchmarks) which provider gives you the best cost/quality trade-off.
 
-When the provider reports token usage in its response (Anthropic, OpenAI-compatible providers and Ollama do), the summary uses those counts and its header reads `Cost summary (tokens & cost from provider usage):`. When it does not, Sentinel falls back to a `chars / 4` proxy (±15-20% vs the billed usage) and labels the figures `~estimated`, as in the example above. Cost in USD is always an estimate from a built-in price table (public list prices as of 2026-05-23); models that are not in the table are shown as `$0` — that means _unknown_, not free.
+When the provider reports token usage in its response (Anthropic, OpenAI-compatible providers and Ollama do), the summary uses those counts and its header reads `Cost summary (tokens & cost from provider usage):`. When it does not, Sentinel falls back to a `chars / 4` proxy (±15-20% vs the billed usage) and labels the figures `~estimated`, as in the example above. Cost in USD is always an estimate from a built-in price table (public list prices as of 2026-05-23). For a model that is not in the table, the cost shows as `n/a`, is left out of the total (which reads `cost unknown` if no model has a price), and a line names the missing model. Local models show a real `$0.0000`.
 
 ### Configuring providers (three equivalent paths)
 
@@ -106,7 +127,7 @@ API keys come from `SENTINEL_<PROVIDER>_API_KEY` environment variables (`SENTINE
 
 ### Memory of the swarm
 
-The three agents share a learning store on disk in your repo (`.sentinel/colony.db` — same `.sentinel/` directory that holds `agents.yaml`): a triage pattern seen with strong evidence is pre-classified on the next scan **without spending an LLM token**. **Re-triage all** deliberately skips this memory, so every finding is re-evaluated by the model you configured. _Backward-compat:_ if your repo still has the legacy `.synaptic-sentinel/colony.db` from v0.3.5 or earlier, the CLI keeps reading it and emits a log suggesting you move it; no automatic migration to avoid data loss.
+The three agents share a learning store on disk in your repo (`.sentinel/colony.db` — same `.sentinel/` directory that holds `agents.yaml`): a triage pattern seen with strong evidence is pre-classified on the next scan **without spending an LLM token**. Dependency (SCA) findings are the exception: since v0.3.24 they are always judged from this project's usage evidence, never from earlier verdicts on the same CVE. **Re-triage all** deliberately skips this memory, so every finding is re-evaluated by the model you configured. _Backward-compat:_ if your repo still has the legacy `.synaptic-sentinel/colony.db` from v0.3.5 or earlier, the CLI keeps reading it and emits a log suggesting you move it; no automatic migration to avoid data loss.
 
 ### Trust cross-session (new in v0.3.22 — FASE III)
 
@@ -184,12 +205,12 @@ The `synaptic-sentinel cost-history` sub-command lets you wire cost reports into
 
 Honest caveats — none affect your real source code, but you should know them:
 
-1. **Cost in USD is an estimate, and unknown models show `$0`.** Prices come from a built-in table (public list prices as of 2026-05-23). Models that are not in the table — including many recent ones the model picker may offer — are shown as `$0`, which means _unknown_, not free. Token counts are provider-reported when the provider returns them, otherwise a `chars / 4` proxy labelled `~estimated`.
+1. **Cost in USD is an estimate.** Prices come from a built-in table (public list prices as of 2026-05-23). Models that are not in the table, including many recent ones the model picker may offer, show their cost as `n/a` and are left out of the total. Token counts are provider-reported when the provider returns them, otherwise a `chars / 4` proxy labelled `~estimated`.
 2. **Local LLMs with >5 GB models can saturate RAM** on consumer hardware during long batch operations (`pnpm benchmark:run`). Normal `triage` on a handful of findings is fine. For benchmark batches, prefer the ≤3 GB tier — the **Configure Brain Layer Providers** panel shows each Ollama model's size and a ⚠ badge for models above 5 GB (with a "Don't remind me again" option). Recommended lightweight models: `gemma3:4b` (~3 GB), `qwen2.5-coder:7b` (~4.4 GB), `llama3.2:3b` (~2 GB).
 3. **Free-tier quotas exhaust quickly** on Groq (100K tokens/day) and Gemini (RPM-limited). Fine for everyday triage on a few findings; use the paid tier for full benchmark runs.
 4. **Model listing and key validation use each provider's default endpoint.** A custom `baseUrl` in `agents.yaml` is not used by the panel, and AWS Bedrock / Azure OpenAI can be neither listed nor validated from it. A model being listed does not guarantee it handles the Brain Layer's structured JSON output well.
 5. **Group members never get their own context or remediation** — the group representative carries them (see _Cross-finding correlation_ above).
-6. **Dependency (SCA) findings often come back _inconclusive_, even with a high confidence.** The Triage Agent sees the vulnerable package and version from the lockfile, but not whether your code reaches the vulnerable function, so many models decline to call them true or false positives. The SCA grouped remediation (upgrade target) in the sidebar does not depend on the verdict.
+6. **Most transitive dependency findings stay _affected · reachability not established_.** Deciding them would require analyzing the library's own code. The feature search covers only direct dependencies loaded at runtime, proves only the absence of what it looks for, and needs a provider that can answer free-form JSON (it does not run with Ollama). Usage evidence covers npm, Yarn, pnpm and Bun projects only. The upgrade target in the sidebar does not depend on the verdict.
 
 See the [CHANGELOG](./CHANGELOG.md) for the full, per-release list of known limitations and their rationale.
 

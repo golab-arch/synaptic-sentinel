@@ -82,6 +82,10 @@ describe('ScaProbeAgent (v0.3.24 A2b)', () => {
     expect(prompt.system).toContain('NECESSARY conditions');
     expect(prompt.system).toContain('whole words, case-insensitive');
     expect(prompt.system).toContain("never the package's own");
+    // v0.3.24 A5b (A2b.1): el elemento que envuelve a una clave anidada va
+    // como condicion propia, no como termino alternativo.
+    expect(prompt.system).toContain('enclosing feature as its OWN separate condition');
+    expect(prompt.system).toContain('met if ANY of its');
   });
 
   it('runAgent devuelve el plan parseado', async () => {

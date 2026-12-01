@@ -794,10 +794,15 @@ export class ColonyDb {
    * NOTA: solo cuenta findings que EFECTIVAMENTE tienen un veredicto en
    * el history. Fingerprints sin history quedan fuera del diff (no aparecen
    * en ningún bucket) — típicamente porque nunca se corrió triage sobre él.
+   *
+   * **v0.3.24 A5a (D1)**: para los fingerprints de `scaFingerprints`, un
+   * cambio de confianza entre dos veredictos `inconclusive` no cuenta como
+   * `confidence-delta` — esa confianza mide cuán seguro está el modelo de
+   * no poder decidir, no el riesgo. Cambio de clase o provider sí cuentan.
    */
   getVerdictDiffAgainstPrevious(
     fingerprints: readonly string[],
-    options: { confidenceDeltaThreshold?: number } = {},
+    options: { confidenceDeltaThreshold?: number; scaFingerprints?: ReadonlySet<string> } = {},
   ): {
     newFindings: string[];
     reclassified: {
@@ -842,7 +847,11 @@ export class ColonyDb {
       const classChanged = current.classification !== previous.classification;
       const providerChanged = current.providerLabel !== previous.providerLabel;
       const confidenceDelta = Math.abs(current.confidence - previous.confidence);
-      const confidenceExceedsThreshold = confidenceDelta >= threshold;
+      const scaInconclusivePair =
+        options.scaFingerprints?.has(fingerprint) === true &&
+        current.classification === 'inconclusive' &&
+        previous.classification === 'inconclusive';
+      const confidenceExceedsThreshold = !scaInconclusivePair && confidenceDelta >= threshold;
       if (classChanged || providerChanged || confidenceExceedsThreshold) {
         // Reason precedence: class > provider > confidence (matches DG-130 A
         // banner heuristic + gives strongest semantic signal priority).

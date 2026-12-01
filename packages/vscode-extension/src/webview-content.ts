@@ -194,6 +194,8 @@ const STYLE = `
     font-variant-numeric: tabular-nums; }
   .cost-card .cost-total { margin-top: 0.25rem;
     color: var(--vscode-foreground); font-weight: 600; }
+  .cost-card .cost-unpriced { color: var(--vscode-editorWarning-foreground);
+    font-size: 0.9em; margin-top: 0.25rem; }
   .cost-card .cost-empty { color: var(--vscode-descriptionForeground);
     font-style: italic; }
   /* DG-113 A Step 4 — §4 #4: SCA grouped remediations. */
@@ -708,9 +710,23 @@ export function renderCostCard(summary: CostCardData): string {
       ? `<div class="cost-earlier">The last triage made no LLM calls — ` +
         `this is the most recent session with LLM calls.</div>`
       : '';
+  // v0.3.24 A5c.1: un modelo sin precio muestra "n/a", no cuenta en el
+  // total y se nombra en un aviso (antes aparecia como $0.0000, gratis).
+  const isPriced = (row: CostCardData['rows'][number]): boolean => row.priced !== false;
+  const unpriced = [
+    ...new Set(summary.rows.filter((row) => !isPriced(row)).map((row) => row.providerLabel)),
+  ].sort();
+  const anyPriced = summary.rows.some(isPriced);
+  const totalCost = anyPriced ? `$${summary.totals.estimatedCostUsd.toFixed(4)}` : 'cost unknown';
+  const unpricedHtml =
+    unpriced.length > 0
+      ? `<div class="cost-unpriced">Cost unknown for ${escapeHtml(unpriced.join(', '))}: ` +
+        `not in the pricing table, so not included in the total.</div>`
+      : '';
   const rowsHtml = summary.rows
     .map((row) => {
       const avgLatency = Math.round(row.avgLatencyMs);
+      const cost = isPriced(row) ? `$${row.estimatedCostUsd.toFixed(4)}` : 'n/a';
       return (
         `<tr>` +
         `<td>${escapeHtml(row.providerLabel)}</td>` +
@@ -718,7 +734,7 @@ export function renderCostCard(summary: CostCardData): string {
         `<td class="num">${String(row.calls)}</td>` +
         `<td class="num">${String(row.inputTokens)} in</td>` +
         `<td class="num">${String(row.outputTokens)} out</td>` +
-        `<td class="num">$${row.estimatedCostUsd.toFixed(4)}</td>` +
+        `<td class="num">${cost}</td>` +
         `<td class="num">${String(avgLatency)}ms</td>` +
         `</tr>`
       );
@@ -743,8 +759,9 @@ export function renderCostCard(summary: CostCardData): string {
     `Total: ${String(summary.totals.calls)} calls · ` +
     `${String(summary.totals.inputTokens)} in · ` +
     `${String(summary.totals.outputTokens)} out · ` +
-    `$${summary.totals.estimatedCostUsd.toFixed(4)}` +
+    totalCost +
     `</div>` +
+    unpricedHtml +
     `</div>`
   );
 }
@@ -785,7 +802,13 @@ export function computeDiffStatus(
   const classChanged = current.classification !== previous.classification;
   const providerChanged = current.providerLabel !== previous.providerLabel;
   const confidenceDelta = Math.abs(current.confidence - previous.confidence);
-  const confidenceExceedsThreshold = confidenceDelta >= confidenceDeltaThreshold;
+  // v0.3.24 A5a: igual que el diff de la CLI — entre dos SCA inconclusos
+  // un cambio de confianza no cuenta (D1).
+  const scaInconclusivePair =
+    isScaInconclusive(finding.category, current.classification) &&
+    isScaInconclusive(finding.category, previous.classification);
+  const confidenceExceedsThreshold =
+    !scaInconclusivePair && confidenceDelta >= confidenceDeltaThreshold;
   if (classChanged) return 'reclassified-class';
   if (providerChanged) return 'reclassified-provider';
   if (confidenceExceedsThreshold) return 'reclassified-confidence';

@@ -150,6 +150,35 @@ inexistente), el `triage` lo detiene tras el **primer** fallo —o tras tres
 fallos idénticos seguidos para otros errores— en vez de repetir el mismo error
 por cada hallazgo. No se borra nada: la siguiente corrida retoma lo omitido.
 
+**Hallazgos de dependencias (SCA).** En proyectos npm, Yarn, pnpm y Bun, el
+`scan` registra en cada hallazgo SCA cómo usa el proyecto el paquete
+vulnerable. Lo calcula a partir de los imports, sin LLM:
+
+- si es una dependencia directa o transitiva, y qué dependencias directas la
+  introducen;
+- qué archivos la importan;
+- cuáles la cargan en ejecución y cuáles solo como tipos o desde tests.
+
+El Triage Agent recibe esa evidencia y algunas líneas reales de uso. Para las
+dependencias **directas que se cargan en ejecución**, una llamada extra lista
+las funciones que exige el advisory, por ejemplo `schema` o `trustProxy`, y
+Sentinel las busca en todo el código fuente que no es de tests.
+
+Un hallazgo SCA solo se descarta como falso positivo con evidencia
+determinista: que el paquete no se cargue en ejecución fuera de tests, o que
+una función que el advisory exige tenga cero apariciones (en ese caso la
+confianza queda en 0.80 como máximo). Si no, queda inconcluso, y se muestra
+como **Affected · reachability not established**, con una línea de evidencia
+en lugar de la confianza del modelo.
+
+La memoria de la colonia no se usa para los hallazgos SCA: siempre van al
+modelo con su evidencia. Tras actualizar desde una versión anterior, corre un
+`scan` para que los hallazgos tengan esa evidencia.
+
+En el resumen de costo, un modelo que no está en la tabla de precios aparece
+como `n/a`, queda fuera del total y una línea lo nombra; ya no se muestra como
+$0.
+
 Después de cambiar de proveedor, `triage --re-triage` (el botón **Re-triage
 all** de la extensión) vuelve a enviar al modelo configurado también los
 hallazgos ya triados, sin usar la memoria de la colonia (cuesta más llamadas

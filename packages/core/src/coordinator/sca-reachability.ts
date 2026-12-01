@@ -22,6 +22,16 @@ export function isScaReachabilityUnestablished(
   return category === 'SCA' && classification === 'inconclusive';
 }
 
+/**
+ * v0.3.24 A5a: fingerprints de los hallazgos SCA, para la opcion
+ * `scaFingerprints` de `ColonyDb.getVerdictDiffAgainstPrevious`.
+ */
+export function scaFingerprintSet(
+  findings: readonly Pick<Finding, 'category' | 'fingerprint'>[],
+): Set<string> {
+  return new Set(findings.filter((f) => f.category === 'SCA').map((f) => f.fingerprint));
+}
+
 /** Forma comun del uso directo y del uso de un introductor. */
 interface UsageCounts {
   readonly importerCount: number;

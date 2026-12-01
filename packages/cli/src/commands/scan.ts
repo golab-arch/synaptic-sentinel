@@ -7,6 +7,7 @@ import {
   Coordinator,
   FindingSchema,
   resolveColonyDbPath,
+  scaFingerprintSet,
   severityAtLeast,
   type Finding,
   type ScoutAgent,
@@ -352,7 +353,9 @@ export async function runScanCommand(options: ScanCommandOptions): Promise<numbe
         fingerprintsForHistory,
         5,
       );
-      const diff = db.getVerdictDiffAgainstPrevious(fingerprintsForHistory);
+      const diff = db.getVerdictDiffAgainstPrevious(fingerprintsForHistory, {
+        scaFingerprints: scaFingerprintSet(findings),
+      });
       const anyDiffActivity =
         diff.newFindings.length > 0 || diff.reclassified.length > 0 || diff.unchanged.length > 0;
       // DG-132 A Sub-A2: breakdown de reclassified por reason.

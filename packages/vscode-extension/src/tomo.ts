@@ -246,6 +246,11 @@ const CostHistoryRowSchema = z.object({
   outputTokens: z.number().int().nonnegative(),
   estimatedCostUsd: z.number().nonnegative(),
   avgLatencyMs: z.number().nonnegative(),
+  /**
+   * v0.3.24 A5c.1: `false` si el modelo no esta en la pricing table de la
+   * CLI — su costo (0) no es real. Ausente (CLI anterior) = con precio.
+   */
+  priced: z.boolean().optional(),
 });
 
 const CostHistoryTotalsSchema = z.object({

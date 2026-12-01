@@ -1,6 +1,12 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { ColonyDb, resolveColonyDbPath, type CostHistoryRow } from '@synaptic-sentinel/core';
+import {
+  ColonyDb,
+  isPricedModel,
+  resolveColonyDbPath,
+  type CostHistoryRow,
+} from '@synaptic-sentinel/core';
+import { formatCostCell, formatCostTotal, unpricedModels, unpricedNote } from '../cost-format.js';
 
 /**
  * Sub-comando `cost-history` (DG-078 B).
@@ -37,13 +43,22 @@ export interface CostHistoryCommandOptions {
 const DEFAULT_LIMIT = 10;
 
 /**
+ * Fila del JSON: la de core + `priced` (v0.3.24 A5c.1) — `false` si el
+ * modelo no esta en la pricing table y su `estimatedCostUsd` (0) no es un
+ * costo real. La extension muestra "n/a" y lo excluye del total.
+ */
+export interface CostHistoryJsonRow extends CostHistoryRow {
+  readonly priced: boolean;
+}
+
+/**
  * Shape del JSON emitido por `cost-history --json` (DG-099 A). Es el
  * contrato entre la CLI y la extensión VSCode. Cualquier cambio aqui
  * requiere actualizar `parseCostHistoryJson` en el lado de la extensión.
  */
 export interface CostHistoryJson {
   readonly limit: number;
-  readonly rows: readonly CostHistoryRow[];
+  readonly rows: readonly CostHistoryJsonRow[];
   readonly totals: {
     readonly calls: number;
     readonly inputTokens: number;
@@ -122,7 +137,7 @@ export function runCostHistoryCommand(options: CostHistoryCommandOptions): numbe
       const latestSessionAt = db.getLatestTriageSessionTimestamp();
       const payload: CostHistoryJson = {
         limit,
-        rows,
+        rows: rows.map((row) => ({ ...row, priced: isPricedModel(row.providerLabel) })),
         totals: computeCostHistoryTotals(rows),
         ...(latestSessionAt !== undefined ? { latestSessionAt } : {}),
       };
@@ -172,12 +187,18 @@ function renderCostHistory(rows: readonly CostHistoryRow[], limit: number): void
     console.log(
       `  ${row.providerLabel.padEnd(40)} ${row.agentId.padEnd(11)} ${String(row.calls).padStart(5)}  ` +
         `${String(row.inputTokens).padStart(8)}  ${String(row.outputTokens).padStart(8)}  ` +
-        `$${row.estimatedCostUsd.toFixed(4).padStart(8)}  ${String(avgLatency).padStart(6)}ms`,
+        `${formatCostCell(row.estimatedCostUsd, isPricedModel(row.providerLabel)).padStart(9)}  ` +
+        `${String(avgLatency).padStart(6)}ms`,
     );
   }
   console.log('');
+  // v0.3.24 A5c.1: un modelo sin precio no se suma como $0 — se nombra.
+  const anyPriced = rows.some((row) => isPricedModel(row.providerLabel));
   console.log(
     `  Total: ${String(totalCalls)} calls · ${String(totalInput)} input tokens · ` +
-      `${String(totalOutput)} output tokens · $${totalCost.toFixed(4)} (~estimated USD)`,
+      `${String(totalOutput)} output tokens · ${formatCostTotal(totalCost, anyPriced)}` +
+      (anyPriced ? ' (~estimated USD)' : ''),
   );
+  const note = unpricedNote(unpricedModels(rows.map((row) => row.providerLabel)));
+  if (note !== undefined) console.log(`  ${note}`);
 }

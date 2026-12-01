@@ -28,7 +28,7 @@ code --install-extension RealGoLab.synaptic-sentinel
 - **Scout Layer (deterministic, parallel)** — five auditors that run as local processes and normalize their findings: **OpenGrep** (SAST, 17 curated rules with taint-flow), **Gitleaks** (secrets), **Trivy** (SCA), **Checkov** (IaC), and **Vibe-Detect** (anti-patterns specific to AI-generated code).
 - **Coordinator** — orchestrates the scouts with a per-scout kill-switch, deduplicates findings, and persists them in `colony.db`.
 - **Brain Layer (LLM, BYOK multi-provider)** — three agents that triage, contextualize, and propose remediation for findings. Each agent can use a different provider (Anthropic, OpenAI, DeepSeek, Groq, Gemini, Mistral, Together, Fireworks, Perplexity, xAI, AWS Bedrock, Azure OpenAI) or a local model via Ollama. Your API key goes **directly** to the provider you chose; there is no Synaptic backend.
-- **Memory of the swarm** — patterns the Brain Layer has classified with strong evidence are pre-resolved on subsequent scans without spending an LLM token.
+- **Memory of the swarm** — patterns the Brain Layer has classified with strong evidence are pre-resolved on subsequent scans without spending an LLM token. Dependency (SCA) findings are the exception: they are always judged from this project's usage evidence.
 - **Surfaces** — a CLI and a VSCode extension (primary surface).
 
 ## What makes it the vibe-coding security sentinel
@@ -36,6 +36,7 @@ code --install-extension RealGoLab.synaptic-sentinel
 - **Vibe-Detect scout** — a built-in scout dedicated to anti-patterns specific to AI-generated code: hallucinated APIs, plausible-looking but broken control flow, sycophantic comments, unbounded eval-of-user-input patterns. Native TypeScript, runs offline, no binary required.
 - **Taint analysis tuned for AI-assisted code** — `request.*` / `req.*` / `sys.argv` / `os.environ` followed to dangerous sinks (`exec`, `innerHTML`, `cursor.execute`, `open`), with the sanitizers an LLM-coded project will _actually_ use (`DOMPurify`, `escapeHtml`, `secure_filename`, `os.path.basename`).
 - **LLM-driven triage** — when a scout fires, the Brain Layer decides if the finding is a true positive in this codebase, not just a textbook pattern match. Three agents, three perspectives: **Triage** (true / false / inconclusive), **Context** (entry → propagation → sink → exposure), **Remediation** (concrete fix + code snippet).
+- **Dependency triage with evidence, not guesses** — for npm, Yarn, pnpm and Bun projects, each vulnerable package is triaged with how your code uses it: who imports it, and whether it is loaded at runtime or only as types and in tests. For direct dependencies, Sentinel also searches your code for the feature an advisory requires. A dependency finding is dismissed only with deterministic evidence. An undecided one is shown as _affected · reachability not established_, with its evidence and without a misleading confidence.
 - **CI-native** — SARIF 2.1.0 export for GitHub Code Scanning / Azure DevOps (plus HTML and JSON), from `scan`, from `show` (latest stored scan, no re-scan) or from the extension's **Export Report...** command; `scan --fail-on <severity>` turns the scan into a CI gate (exit code 2 above threshold).
 
 ## Monorepo structure

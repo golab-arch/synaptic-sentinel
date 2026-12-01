@@ -15,9 +15,11 @@ import {
   isScaProbeEligible,
   formatMemberRationaleTag,
   groupPendingFindings,
+  isPricedModel,
   loadAgentsConfig,
   patternSignature,
   resolveColonyDbPath,
+  scaFingerprintSet,
   triageClassificationToLearning,
   type AgentConfig,
   type AgentsConfig,
@@ -49,6 +51,7 @@ import {
 } from '@synaptic-sentinel/agents';
 import { renderBanner, renderTriageTag } from '@synaptic-sentinel/reporters';
 import { shouldUseColor } from './scan.js';
+import { formatCostCell, formatCostTotal, unpricedModels, unpricedNote } from '../cost-format.js';
 import {
   AgentCircuitBreaker,
   describeTriageStop,
@@ -1055,7 +1058,9 @@ export async function runTriageCommand(options: TriageCommandOptions): Promise<n
       .filter((fp) => newVerdictFingerprints.has(fp));
     if (triagedFingerprints.length > 0) {
       const findingByFingerprint = new Map(findings.map((f) => [f.fingerprint, f]));
-      const diff = db.getVerdictDiffAgainstPrevious(triagedFingerprints);
+      const diff = db.getVerdictDiffAgainstPrevious(triagedFingerprints, {
+        scaFingerprints: scaFingerprintSet(findings),
+      });
       const rClass = diff.reclassified.filter((r) => r.reason === 'class-changed').length;
       const rProvider = diff.reclassified.filter((r) => r.reason === 'provider-changed').length;
       const rConfidence = diff.reclassified.filter((r) => r.reason === 'confidence-delta').length;
@@ -1203,7 +1208,8 @@ function renderCostSummary(
     rows.push(
       `  ${g.providerLabel.padEnd(40)} ${g.agentId.padEnd(11)} ${String(g.calls).padStart(4)} calls  ` +
         `${String(g.input).padStart(7)} in  ${String(g.output).padStart(6)} out  ` +
-        `$${g.cost.toFixed(4).padStart(8)}  ${String(avgLatency).padStart(5)}ms avg`,
+        `${formatCostCell(g.cost, isPricedModel(g.providerLabel)).padStart(9)}  ` +
+        `${String(avgLatency).padStart(5)}ms avg`,
     );
   }
   // DG-085 A: caveat depende del origen de los counts.
@@ -1222,8 +1228,16 @@ function renderCostSummary(
       `${'input'.padStart(7)}     ${'output'.padStart(6)}  ${'cost USD'.padStart(9)}  ${'latency'.padStart(7)}`,
   );
   for (const row of rows) console.log(row);
+  // v0.3.24 A5c.1: un modelo sin precio no se suma como $0 — se nombra.
+  const unpriced = unpricedModels(sorted.map((g) => g.providerLabel));
+  const anyPriced = sorted.some((g) => isPricedModel(g.providerLabel));
+  const costText = anyPriced
+    ? `${formatCostTotal(totalCost, true)} USD ${totalCaveat}`
+    : formatCostTotal(totalCost, false);
   console.log(
     `  Total: ${String(totalInput)} input tokens · ${String(totalOutput)} output tokens · ` +
-      `$${totalCost.toFixed(4)} USD ${totalCaveat}`,
+      costText,
   );
+  const note = unpricedNote(unpriced);
+  if (note !== undefined) console.log(`  ${note}`);
 }
