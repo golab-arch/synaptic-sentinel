@@ -52,6 +52,12 @@ export interface CostHistoryRow {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly estimatedCostUsd: number;
+  /**
+   * v0.3.25 (#2): input tokens de las llamadas que se cobran — excluye las
+   * fallidas sin output (`outputTokens === 0`), que se registran con costo
+   * 0. Permite re-calcular el costo con la pricing table vigente al leer.
+   */
+  readonly billableInputTokens: number;
   /** Latencia promedio (ms) sobre los `calls` registros. */
   readonly avgLatencyMs: number;
 }

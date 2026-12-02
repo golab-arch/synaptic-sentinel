@@ -15,6 +15,15 @@ describe('PRICING_TABLE', () => {
     expect(PRICING_TABLE.models['gemini/gemini-2.5-flash']).toBeDefined();
   });
 
+  it('v0.3.25 #2: precios verificados 2026-12-02 (estandar, USD por 1M tokens)', () => {
+    expect(PRICING_TABLE.models['openai/gpt-6.1-sol']).toEqual({ input: 2, output: 10 });
+    expect(PRICING_TABLE.models['anthropic/claude-sonnet-5-5']).toEqual({ input: 2, output: 10 });
+    expect(PRICING_TABLE.models['anthropic/claude-opus-4-7']).toEqual({ input: 5, output: 25 });
+    expect(PRICING_TABLE.models['openai/gpt-5']).toEqual({ input: 1.25, output: 10 });
+    expect(PRICING_TABLE.models['openai/gpt-5-mini']).toEqual({ input: 0.25, output: 2 });
+    expect(PRICING_TABLE.models['openai/gpt-5-nano']).toEqual({ input: 0.05, output: 0.4 });
+  });
+
   it('incluye los 3 providers locales como $0', () => {
     expect(PRICING_TABLE.localProviders['ollama']).toEqual({ input: 0, output: 0 });
     expect(PRICING_TABLE.localProviders['lmstudio']).toEqual({ input: 0, output: 0 });

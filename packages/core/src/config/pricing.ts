@@ -16,6 +16,18 @@
  *
  * Fuente: páginas de pricing públicas a 2026-05-23. Sujeto a cambios del
  * provider — caveat documentado en el reporte del benchmark.
+ *
+ * v0.3.25 (#2), verificado 2026-12-02 contra las fuentes oficiales (precio
+ * estándar, sin batch/flex/fast ni cache):
+ *  - agregados `openai/gpt-6.1-sol` (developers.openai.com/api/docs/pricing)
+ *    y `anthropic/claude-sonnet-5-5` (tabla de modelos de Anthropic);
+ *  - corregidos `anthropic/claude-opus-4-7` y `openai/gpt-5`, `gpt-5-mini`,
+ *    `gpt-5-nano` (las paginas de cada modelo en developers.openai.com).
+ * El resto de las entradas sigue con la fuente de 2026-05-23, sin re-verificar.
+ *
+ * `cost-history` re-calcula el costo desde los tokens con ESTA tabla al
+ * leer (no suma el costo congelado al insertar): un cambio aqui re-precia
+ * tambien el historial.
  */
 
 /** Cost por 1M tokens de un modelo concreto. */
@@ -37,10 +49,12 @@ export const PRICING_TABLE: PricingTable = {
   models: {
     'anthropic/claude-haiku-4-5-20251001': { input: 1.0, output: 5.0 },
     'anthropic/claude-sonnet-4-6': { input: 3.0, output: 15.0 },
-    'anthropic/claude-opus-4-7': { input: 15.0, output: 75.0 },
-    'openai/gpt-5-nano': { input: 0.2, output: 1.25 },
-    'openai/gpt-5-mini': { input: 2.5, output: 10.0 },
-    'openai/gpt-5': { input: 5.0, output: 30.0 },
+    'anthropic/claude-sonnet-5-5': { input: 2.0, output: 10.0 },
+    'anthropic/claude-opus-4-7': { input: 5.0, output: 25.0 },
+    'openai/gpt-5-nano': { input: 0.05, output: 0.4 },
+    'openai/gpt-5-mini': { input: 0.25, output: 2.0 },
+    'openai/gpt-5': { input: 1.25, output: 10.0 },
+    'openai/gpt-6.1-sol': { input: 2.0, output: 10.0 },
     'deepseek/deepseek-v4-flash': { input: 0.07, output: 0.28 },
     'deepseek/deepseek-v4-pro': { input: 0.27, output: 1.1 },
     'deepseek/deepseek-r1': { input: 0.55, output: 2.0 },

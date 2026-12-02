@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   ColonyDb,
+  estimateCostUsd,
   isPricedModel,
   resolveColonyDbPath,
   type CostHistoryRow,
@@ -101,6 +102,21 @@ export function computeCostHistoryTotals(
   return { calls, inputTokens, outputTokens, estimatedCostUsd };
 }
 
+/**
+ * v0.3.25 (#2): re-calcula el costo de cada fila con la pricing table
+ * vigente, desde los tokens cobrables (`billableInputTokens`, `outputTokens`).
+ * El costo guardado al insertar queda congelado con la tabla de ese momento:
+ * un modelo que no estaba en ella se guardo con 0, y sumarlo tal cual lo
+ * mostraria como `$0.0000` real una vez que el modelo tiene precio. Un
+ * modelo aun sin precio queda en 0 (y `priced: false` lo marca). Pura.
+ */
+export function repriceCostHistoryRows(rows: readonly CostHistoryRow[]): CostHistoryRow[] {
+  return rows.map((row) => ({
+    ...row,
+    estimatedCostUsd: estimateCostUsd(row.providerLabel, row.billableInputTokens, row.outputTokens),
+  }));
+}
+
 export function runCostHistoryCommand(options: CostHistoryCommandOptions): number {
   const projectRoot = resolve(options.path);
   // DG-093 A: dual-read del colony.db (preferencia .sentinel/, fallback al
@@ -132,7 +148,7 @@ export function runCostHistoryCommand(options: CostHistoryCommandOptions): numbe
   const limit = options.limit ?? DEFAULT_LIMIT;
   const db = ColonyDb.open(dbPath);
   try {
-    const rows = db.getCostHistory(limit);
+    const rows = repriceCostHistoryRows(db.getCostHistory(limit));
     if (options.json === true) {
       const latestSessionAt = db.getLatestTriageSessionTimestamp();
       const payload: CostHistoryJson = {
@@ -171,7 +187,8 @@ function renderCostHistory(rows: readonly CostHistoryRow[], limit: number): void
   let totalOutput = 0;
   let totalCalls = 0;
   console.log(
-    `Cost history — last ${String(limit)} triage session(s) (~estimated; tokens are chars/4 proxy):`,
+    `Cost history — last ${String(limit)} triage session(s) (~estimated at current list prices; ` +
+      `tokens are chars/4 proxy):`,
   );
   console.log('');
   console.log(

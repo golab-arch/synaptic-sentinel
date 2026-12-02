@@ -9,6 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **Dependency findings are no longer grouped across lockfiles.** A dependency finding is still triaged together with identical findings (same package, version and advisory), but only within the same lockfile. Before, a finding in one lockfile could take the verdict and rationale of the same advisory in another lockfile. That rationale named another introducing package and other files than the finding's own evidence. If the other finding was dismissed, the dismissal was copied without checking this finding's evidence. On the validation workspace, all 15 grouped dependency findings had this mismatch. Each lockfile's findings are now triaged with their own evidence. This can add triage calls in monorepos with several lockfiles.
+- **Prices for current models, and past sessions repriced.** The built-in price table now includes `openai/gpt-6.1-sol` ($2 / $10 per 1M input / output tokens) and `anthropic/claude-sonnet-5-5` ($2 / $10). Four outdated prices were corrected against the providers' official pages on 2026-12-02:
+  - `anthropic/claude-opus-4-7`: $5 / $25 (was $15 / $75);
+  - `openai/gpt-5`: $1.25 / $10 (was $5 / $30);
+  - `openai/gpt-5-mini`: $0.25 / $2 (was $2.50 / $10);
+  - `openai/gpt-5-nano`: $0.05 / $0.40 (was $0.20 / $1.25).
+
+  `cost-history` and the sidebar cost card now compute each session's cost from its recorded tokens with the current table, instead of adding up the cost stored when the call was made. Before, a session run while its model had no price was stored at $0, and it would have shown as a real `$0.0000` once the model got a price. Failed calls without output are still not charged. The other entries in the table keep their 2026-05-23 prices.
 
 ## [0.3.24] - 2026-12-01
 

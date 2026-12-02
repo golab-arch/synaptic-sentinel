@@ -1164,6 +1164,8 @@ export class ColonyDb {
         '       SUM(input_tokens) AS input_tokens, ' +
         '       SUM(output_tokens) AS output_tokens, ' +
         '       SUM(estimated_cost_usd) AS estimated_cost_usd, ' +
+        '       SUM(CASE WHEN output_tokens > 0 THEN input_tokens ELSE 0 END) ' +
+        '         AS billable_input_tokens, ' +
         '       AVG(latency_ms) AS avg_latency_ms ' +
         'FROM triage_token_usage ' +
         `WHERE triage_session_id IN (${placeholders}) ` +
@@ -1182,6 +1184,7 @@ export class ColonyDb {
       input_tokens: number;
       output_tokens: number;
       estimated_cost_usd: number;
+      billable_input_tokens: number;
       avg_latency_ms: number;
     }[];
     return rows.map((row) => ({
@@ -1191,6 +1194,7 @@ export class ColonyDb {
       inputTokens: row.input_tokens,
       outputTokens: row.output_tokens,
       estimatedCostUsd: row.estimated_cost_usd,
+      billableInputTokens: row.billable_input_tokens,
       avgLatencyMs: row.avg_latency_ms,
     }));
   }

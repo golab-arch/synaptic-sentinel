@@ -16,13 +16,13 @@ describe('cost-format (v0.3.24 A5c.1)', () => {
   it('unpricedModels deja solo los modelos fuera de la tabla, sin repetir', () => {
     expect(
       unpricedModels([
-        'openai/gpt-6.1-sol',
+        'openai/gpt-does-not-exist',
         'openai/gpt-5',
         'ollama/gemma4:latest',
-        'openai/gpt-6.1-sol',
+        'openai/gpt-does-not-exist',
         'anthropic/claude-future-100',
       ]),
-    ).toEqual(['anthropic/claude-future-100', 'openai/gpt-6.1-sol']);
+    ).toEqual(['anthropic/claude-future-100', 'openai/gpt-does-not-exist']);
   });
 
   it('el total es "cost unknown" solo si ningun modelo tiene precio', () => {
@@ -32,8 +32,8 @@ describe('cost-format (v0.3.24 A5c.1)', () => {
 
   it('el aviso nombra los modelos sin precio, o no aparece', () => {
     expect(unpricedNote([])).toBeUndefined();
-    expect(unpricedNote(['openai/gpt-6.1-sol'])).toBe(
-      'Cost unknown for openai/gpt-6.1-sol: not in the pricing table, so not included in the total.',
+    expect(unpricedNote(['openai/gpt-does-not-exist'])).toBe(
+      'Cost unknown for openai/gpt-does-not-exist: not in the pricing table, so not included in the total.',
     );
   });
 });

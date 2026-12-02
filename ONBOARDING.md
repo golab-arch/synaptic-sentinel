@@ -317,9 +317,12 @@ _gated_ por `ANTHROPIC_API_KEY` (se omiten si la variable no está presente).
   huérfano de más de 5 minutos se recupera solo; si el error persiste, el
   mensaje indica la carpeta `colony.db.lock` exacta: bórrala si no hay ninguna
   corrida de Sentinel activa (nunca borres `colony.db-journal`).
-- **El costo aparece como `$0`** para un modelo en la nube — el modelo no está en
-  la tabla de precios interna (precios públicos a 2026-05-23). Significa
-  _desconocido_, no gratis; los tokens sí son correctos.
+- **El costo aparece como `n/a`** para un modelo en la nube — el modelo no está
+  en la tabla de precios interna (precios públicos de lista; la mayoría a
+  2026-05-23, revisados a 2026-12-02 los modelos que nombra el CHANGELOG).
+  Significa _desconocido_, no gratis; los tokens sí son correctos. Cuando el
+  modelo entra a la tabla, `cost-history` y la tarjeta de costo re-calculan
+  también las sesiones pasadas desde sus tokens.
 - **La extensión no aparece al pulsar F5** — corre `pnpm build` primero: la
   extensión necesita su bundle (`dist/extension.cjs`) y la CLI compilada.
 - **Un scanner no corre** — verifica que `pnpm scanners:install` haya terminado

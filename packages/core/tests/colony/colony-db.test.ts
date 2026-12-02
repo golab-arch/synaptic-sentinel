@@ -735,6 +735,33 @@ describe('ColonyDb (base en disco)', () => {
       expect(rows.map((r) => r.providerLabel)).toEqual(['aaa/first', 'mmm/middle', 'zzz/last']);
       db.close();
     });
+
+    it('v0.3.25 #2: billableInputTokens excluye las llamadas sin output (fallidas)', () => {
+      const db = ColonyDb.open(':memory:');
+      const scanId = randomUUID();
+      db.insertScan({ id: scanId, startedAt: new Date().toISOString() });
+      const base = {
+        triageSessionId: randomUUID(),
+        scanId,
+        fingerprint: 'fp-test',
+        agentId: 'triage' as const,
+        providerLabel: 'openai/gpt-6.1-sol',
+        estimatedCostUsd: 0,
+        latencyMs: 1000,
+        createdAt: new Date().toISOString(),
+      };
+      db.insertTokenUsages([
+        { id: randomUUID(), ...base, inputTokens: 1000, outputTokens: 100 },
+        { id: randomUUID(), ...base, inputTokens: 2000, outputTokens: 200 },
+        { id: randomUUID(), ...base, inputTokens: 500, outputTokens: 0 },
+      ]);
+      const [row] = db.getCostHistory(10);
+      expect(row?.inputTokens).toBe(3500);
+      expect(row?.billableInputTokens).toBe(3000);
+      expect(row?.outputTokens).toBe(300);
+      expect(row?.estimatedCostUsd).toBe(0);
+      db.close();
+    });
   });
 });
 
