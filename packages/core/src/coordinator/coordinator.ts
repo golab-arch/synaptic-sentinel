@@ -211,7 +211,8 @@ export class Coordinator {
     const available = await this.#availableScouts();
     const results = await Promise.all(
       available.map(async (scout) => {
-        const result = await this.#runScout(scout, request, timeoutMs);
+        // v0.3.25 (#3): un scout puede declarar su propio presupuesto.
+        const result = await this.#runScout(scout, request, scout.timeoutMs ?? timeoutMs);
         if (options.onScoutSettled !== undefined) {
           // El progreso es best-effort: un callback que lanza no rompe el scan.
           try {

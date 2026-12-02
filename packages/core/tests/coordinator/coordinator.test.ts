@@ -294,6 +294,31 @@ describe('Coordinator (kill-switch — presupuesto de tiempo, v0.4 §9.6)', () =
     db.close();
   });
 
+  it('v0.3.25 #3: un scout con timeoutMs propio usa ese presupuesto, no el comun', async () => {
+    const db = ColonyDb.open(':memory:');
+    // Tarda 80 ms: excede el presupuesto comun (20 ms) pero no el propio (5 s).
+    const slow: ScoutAgent = {
+      ...fakeScout({ id: 'lento-con-presupuesto', findingCount: 1 }),
+      timeoutMs: 5000,
+    };
+    const slowScan = slow.scan.bind(slow);
+    const withDelay: ScoutAgent = {
+      ...slow,
+      scan: async (request: ScanRequest): Promise<ScoutResult> => {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        return slowScan(request);
+      },
+    };
+    const coordinator = new Coordinator(db, [withDelay, fakeScout({ id: 'colgado', hangs: true })]);
+
+    const outcome = await coordinator.runScan({ rootPath: '/p', mode: 'full', scoutTimeoutMs: 20 });
+
+    expect(outcome.scouts.find((s) => s.scoutId === 'lento-con-presupuesto')?.status).toBe('ok');
+    // El resto sigue con el presupuesto comun.
+    expect(outcome.scouts.find((s) => s.scoutId === 'colgado')?.error).toContain('20 ms');
+    db.close();
+  });
+
   it('el signal del llamante cancela un scout colgado aunque el presupuesto sea amplio', async () => {
     const db = ColonyDb.open(':memory:');
     const coordinator = new Coordinator(db, [fakeScout({ id: 'colgado', hangs: true })]);

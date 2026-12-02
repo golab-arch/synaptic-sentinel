@@ -323,6 +323,12 @@ _gated_ por `ANTHROPIC_API_KEY` (se omiten si la variable no está presente).
   Significa _desconocido_, no gratis; los tokens sí son correctos. Cuando el
   modelo entra a la tabla, `cost-history` y la tarjeta de costo re-calculan
   también las sesiones pasadas desde sus tokens.
+- **El primer scan del día tarda más en Trivy** — Trivy descarga su base de
+  vulnerabilidades (~140 MB) cuando vence, una vez cada 24 h. Sentinel le da
+  hasta 15 minutos. Si la descarga falla y ya hay una base anterior en disco,
+  Trivy escanea con ella y su línea muestra `!` con la fecha de esa base; si no
+  hay ninguna, la línea muestra `✗` con el motivo. Vuelve a escanear cuando
+  tengas red.
 - **La extensión no aparece al pulsar F5** — corre `pnpm build` primero: la
   extensión necesita su bundle (`dist/extension.cjs`) y la CLI compilada.
 - **Un scanner no corre** — verifica que `pnpm scanners:install` haya terminado

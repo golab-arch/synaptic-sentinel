@@ -44,6 +44,7 @@ const SEVERITY_ORDER: readonly Severity[] = ['critical', 'high', 'medium', 'low'
 /** Verde y rojo para los estados ok / fallido de un scout. */
 const OK_COLOR = '\x1b[38;5;42m';
 const FAIL_COLOR = '\x1b[38;5;196m';
+const PARTIAL_COLOR = '\x1b[38;5;220m'; // amarillo
 const ACCENT = '\x1b[38;5;44m'; // cian del branding
 
 /** Frames del spinner (estilo braille), expuestos para la CLI. */
@@ -70,7 +71,14 @@ export function renderScoutLine(
   color: boolean,
 ): string {
   const ok = scout.status === 'ok';
-  const glyph = paint(ok ? '✓' : '✗', ok ? OK_COLOR : FAIL_COLOR, color);
+  // v0.3.25 (#3): `partial` (resultados validos pero incompletos, e.g. Trivy
+  // con una base vieja) no es un fallo: glifo propio, en amarillo.
+  const partial = scout.status === 'partial';
+  const glyph = ok
+    ? paint('✓', OK_COLOR, color)
+    : partial
+      ? paint('!', PARTIAL_COLOR, color)
+      : paint('✗', FAIL_COLOR, color);
   const detail = scout.error !== undefined ? paint(` (${scout.error})`, DIM, color) : '';
   return `  ${glyph} ${scout.scoutId.padEnd(13)}${String(scout.findings)} finding(s)${detail}`;
 }

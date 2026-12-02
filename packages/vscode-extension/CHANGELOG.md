@@ -17,6 +17,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
   `cost-history` and the sidebar cost card now compute each session's cost from its recorded tokens with the current table, instead of adding up the cost stored when the call was made. Before, a session run while its model had no price was stored at $0, and it would have shown as a real `$0.0000` once the model got a price. Failed calls without output are still not charged. The other entries in the table keep their 2026-05-23 prices.
 
+- **Trivy's daily database update no longer fails the dependency scan.** Trivy's vulnerability database (about 140 MB) expires every 24 hours, so the first scan of the day downloads it. The download was cut off after 5 minutes, both by Trivy's own timeout and by the per-scanner time limit of the scan. A full download took 4 min 35 s in validation; on a slower day it was cut off at 5 minutes, and every dependency finding was lost with `context deadline exceeded`. Trivy now runs in two steps:
+  1. Update the database, with up to 15 minutes. When the database is current, this step takes under a second.
+  2. Scan without touching the database.
+
+  Trivy gets 20 minutes in total; the other scanners keep 5. If the update fails and an earlier database is on disk, Trivy scans with it. Its line then shows `!` instead of `✗`, with the date of that database and Trivy's reason. If there is no earlier database, the line shows `✗` with a message that says so.
+
 ## [0.3.24] - 2026-12-01
 
 **Dependency (SCA) findings are now triaged with evidence from your code instead of a guess.** The scan records how your project uses each vulnerable package. The Triage Agent reads that evidence, and for direct dependencies it can search your code for the feature an advisory requires. A dependency finding can only be dismissed with deterministic evidence. A finding that stays undecided is shown as _affected, reachability not established_, with the evidence instead of a misleading confidence. The colony memory no longer pre-classifies dependency findings. A model missing from the price table now shows its cost as unknown instead of `$0.0000`. No database schema change (still v7), no configuration migration, no change to the CLI flags. **Run Scan Workspace once after upgrading**: the usage evidence is computed by the scan.

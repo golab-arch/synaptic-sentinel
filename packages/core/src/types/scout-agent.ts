@@ -78,6 +78,13 @@ export interface ScoutAgent {
   /** Categoria de hallazgos que produce este scout. */
   readonly category: FindingCategory;
   /**
+   * v0.3.25 (#3): presupuesto de tiempo propio (ms). Si esta presente, el
+   * Coordinator lo usa en lugar del presupuesto comun de los scouts. Para un
+   * scanner con una fase lenta legitima (Trivy descarga su base de
+   * vulnerabilidades, ~140 MB, cuando vence cada 24 h).
+   */
+  readonly timeoutMs?: number;
+  /**
    * Indica si el scanner subyacente esta disponible para ejecutarse
    * (binario instalado y accesible). El Coordinator lo consulta antes de
    * incluir al scout en el pipeline.

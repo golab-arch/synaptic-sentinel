@@ -87,6 +87,17 @@ describe('renderScoutLine', () => {
     expect(line).toContain('✗');
     expect(line).toContain('timeout');
   });
+
+  it('v0.3.25 #3: un scout partial lleva "!" (no ✗), su conteo y el motivo', () => {
+    const line = renderScoutLine(
+      { scoutId: 'trivy', status: 'partial', findings: 95, error: 'old database' },
+      false,
+    );
+    expect(line).toContain('!');
+    expect(line).not.toContain('✗');
+    expect(line).toContain('95 finding(s)');
+    expect(line).toContain('old database');
+  });
 });
 
 describe('renderScanReveal', () => {
