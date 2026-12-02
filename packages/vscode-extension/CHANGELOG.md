@@ -4,6 +4,12 @@ All notable changes to the SYNAPTIC Sentinel extension will be documented in thi
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Dependency findings are no longer grouped across lockfiles.** A dependency finding is still triaged together with identical findings (same package, version and advisory), but only within the same lockfile. Before, a finding in one lockfile could take the verdict and rationale of the same advisory in another lockfile. That rationale named another introducing package and other files than the finding's own evidence. If the other finding was dismissed, the dismissal was copied without checking this finding's evidence. On the validation workspace, all 15 grouped dependency findings had this mismatch. Each lockfile's findings are now triaged with their own evidence. This can add triage calls in monorepos with several lockfiles.
+
 ## [0.3.24] - 2026-12-01
 
 **Dependency (SCA) findings are now triaged with evidence from your code instead of a guess.** The scan records how your project uses each vulnerable package. The Triage Agent reads that evidence, and for direct dependencies it can search your code for the feature an advisory requires. A dependency finding can only be dismissed with deterministic evidence. A finding that stays undecided is shown as _affected, reachability not established_, with the evidence instead of a misleading confidence. The colony memory no longer pre-classifies dependency findings. A model missing from the price table now shows its cost as unknown instead of `$0.0000`. No database schema change (still v7), no configuration migration, no change to the CLI flags. **Run Scan Workspace once after upgrading**: the usage evidence is computed by the scan.

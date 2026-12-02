@@ -34,7 +34,8 @@ export const MAX_MEMBER_TAG_LEN = 80;
  * Un grupo de findings que compartirán una sola LLM call de triage.
  *
  * @property groupId    Id opaco estable (usado en persistence + banner).
- * @property groupKey   Semántico human-readable (`SCA:protobufjs@7.5.4` o
+ * @property groupKey   Semántico human-readable
+ *                      (`SCA:protobufjs@7.5.4:CVE-1:package-lock.json` o
  *                      `SAST:rule-id`). Se usa en el rationale suffix.
  * @property members    Findings que serán triaged juntos. `members[0]` es
  *                      el representative (hace la LLM call real).
@@ -48,13 +49,21 @@ export interface TriageFindingGroup {
 /**
  * Clave semántica de agrupación para un finding — determinista + auditable.
  *
- * Para findings SCA con `sca.packageName + sca.installedVersion`: usa esos.
- * Para findings sin ambas: solo `ruleId`. Findings sin ruleId (raro pero
- * defensivo) se dejan solos (return null → no agrupables).
+ * Para findings SCA con `sca.packageName + sca.installedVersion`: usa esos
+ * mas el lockfile (`location.path`). Para findings sin ambas: solo `ruleId`.
+ * Findings sin ruleId (raro pero defensivo) se dejan solos (return null →
+ * no agrupables).
+ *
+ * v0.3.25 (1b): el lockfile es parte de la clave SCA. La evidencia de uso,
+ * la busqueda de features y el guard de descarte se calculan por lockfile y
+ * solo corren sobre el representative; un member de otro lockfile heredaba
+ * un rationale que citaba otro introductor y otros archivos (15/15 members
+ * en el workspace de validacion) y, si el representative era FP, un descarte
+ * sin evidencia propia.
  *
  * Ejemplos:
- *  - SCA protobufjs@7.5.4 → `SCA:protobufjs@7.5.4`
- *  - SCA sin installedVersion → `SCA:protobufjs`
+ *  - SCA protobufjs@7.5.4 en package-lock.json → `SCA:protobufjs@7.5.4:CVE-1:package-lock.json`
+ *  - SCA sin installedVersion → `SCA:protobufjs:CVE-1:package-lock.json`
  *  - SAST regla js-taint-sql-injection → `SAST:sentinel-js-taint-sql-injection`
  */
 export function findingGroupKey(finding: Finding): string | null {
@@ -63,10 +72,11 @@ export function findingGroupKey(finding: Finding): string | null {
   const pkg = finding.sca?.packageName?.trim();
   const version = finding.sca?.installedVersion?.trim();
   if (pkg && pkg.length > 0) {
+    const lockfile = finding.location.path;
     if (version && version.length > 0) {
-      return `SCA:${pkg}@${version}:${ruleId}`;
+      return `SCA:${pkg}@${version}:${ruleId}:${lockfile}`;
     }
-    return `SCA:${pkg}:${ruleId}`;
+    return `SCA:${pkg}:${ruleId}:${lockfile}`;
   }
   return `${finding.category}:${ruleId}`;
 }
