@@ -4,7 +4,16 @@ All notable changes to the SYNAPTIC Sentinel extension will be documented in thi
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.25] - 2026-12-02
+
+**Four fixes from the v0.3.24 backlog.**
+
+- A dependency finding is triaged only with findings from the same lockfile, so its rationale matches its own evidence.
+- The price table covers current models, and past sessions are repriced.
+- Trivy's daily database update no longer costs the dependency scan.
+- The integration test suite runs reliably with no manual steps.
+
+No database schema change (still v7), no configuration migration, no change to the CLI flags. No rescan is needed.
 
 ### Fixed
 
@@ -21,7 +30,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   1. Update the database, with up to 15 minutes. When the database is current, this step takes under a second.
   2. Scan without touching the database.
 
-  Trivy gets 20 minutes in total; the other scanners keep 5. If the update fails and an earlier database is on disk, Trivy scans with it. Its line then shows `!` instead of `✗`, with the date of that database and Trivy's reason. If there is no earlier database, the line shows `✗` with a message that says so.
+  Trivy gets 20 minutes in total; the other scanners keep 5. If the update fails and an earlier database is on disk, Trivy scans with it. Its line then shows `!` instead of `✗`, with the date of that database and Trivy's reason. If there is no earlier database, the line shows `✗` with a message that says so. As with any scanner that does not finish `ok`, the scan summary then reads `degraded`.
+
+### Changed
+
+- **Integration tests (`pnpm test:integration`) run one file at a time, after a single Trivy database update.** This affects development only. In parallel, the real scanners competed for CPU and disk, and the Gitleaks test timed out after 30 s although it scans a single file. With an expired Trivy database, the Trivy and CLI tests also spent their 120 s on the download. A global setup now updates the database once, with the scanner's own arguments; it takes under a second when the database is current.
+
+### Upgrade notes
+
+- **Dependency verdicts that were inherited across lockfiles stay as they are** until the findings are triaged again. They carry a `[group SCA:...]` tag in their rationale. To replace them with verdicts based on each finding's own evidence, use **Re-triage all** (`triage --re-triage`). On the validation workspace, that added 15 calls to a run of 89.
+- **Cost history is repriced automatically.** `cost-history` and the sidebar cost card compute every past session with the current price table. No migration is involved: the token counts were already stored.
+
+### Known limitations
+
+- Ten entries of the price table (DeepSeek, Groq, Mistral, Gemini and xAI models) still carry the 2026-05-23 prices and were not re-checked.
+- The cost of a past session is estimated at today's list prices, not at the prices in force when it ran.
+- Trivy still tries its default mirror (`mirror.gcr.io`) first and falls back to `ghcr.io` only on an error, not on a slow download. On a slow mirror, the first scan of the day can take up to 15 minutes longer.
+
+### Verification
+
+- `pnpm verify`: format check, lint, build, **1094 unit tests** (73 files), extension activation gate (10 commands, 16 subscriptions) and manifest gate (18 checks) pass.
+- `pnpm test:integration`, with no flags and starting from an expired Trivy database: 11 passed, 3 skipped (they need real LLM provider keys). The setup downloaded the database in 41.5 s; the Gitleaks test took 4.9 s.
+- New tests cover lockfile-scoped grouping, the verified prices, repricing from billable tokens, the scanner's own time budget, Trivy's two steps and all three outcomes, and the `!` line for a partial scanner.
+- Validated on a real-world workspace (96 findings, 95 of them SCA, two lockfiles):
+  - **Grouping:** before, there were 15 groups, all spanning both lockfiles, and 15 of 15 members cited another lockfile's introducer (`firebase-admin` for a finding introduced by `firebase`). After, there are no groups: 104 triage calls instead of 89, and each of those 15 findings cites its own introducer and files. The classifications did not change.
+  - **Cost:** the sidebar card shows $2.10 for the last 10 sessions (the last triage alone: $0.4263) instead of `cost unknown`. An unknown model still shows `n/a`.
+  - **Trivy:** with an expired database, the scan downloaded it in about 5 min 05 s and finished in 5 min 48 s, with `✓ trivy 109 finding(s)`. The updated database added 12 advisories, and none disappeared. Before this release, the same scan would have been cut off at 5 minutes with no dependency findings.
 
 ## [0.3.24] - 2026-12-01
 
