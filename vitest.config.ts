@@ -53,6 +53,12 @@ export default defineConfig({
         test: {
           name: 'integration',
           include: [INTEGRATION_GLOB],
+          // v0.3.25 (#4): un archivo a la vez. En paralelo, los scanners reales
+          // (Trivy, Checkov, OpenGrep) compiten por CPU/disco y el test de
+          // Gitleaks (30 s) fallaba por tiempo aunque escanea un solo archivo.
+          fileParallelism: false,
+          // Actualiza la base de Trivy una vez antes de los tests (ver archivo).
+          globalSetup: ['./packages/scouts/tests/integration-global-setup.ts'],
         },
       },
     ],
